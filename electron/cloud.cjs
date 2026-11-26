@@ -27,6 +27,7 @@ function createCloud() {
     blobUpload: (p, acc, c, prefix, paths, onProgress) => blob.upload(p, acc, c, prefix, paths, onProgress),
     blobDownload: (p, acc, c, names, dest, prefix, onProgress) => blob.download(p, acc, c, names, dest, prefix, onProgress),
     blobDelete: (p, acc, c, names) => blob.remove(p, acc, c, names),
+    blobMkdir: (p, acc, c, key) => blob.mkdir(p, acc, c, key),
     blobSas: (p, acc, c, name, hours) => blob.sas(p, acc, c, name, hours),
     blobPreview: (p, acc, c, name) => blob.preview(p, acc, c, name),
     forget: (p) => { az.forget(p); blob.clients.clear(); },

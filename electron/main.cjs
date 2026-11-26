@@ -70,12 +70,14 @@ function registerIpc() {
     }
     return cloud.blobUpload(profileOf(pid), acc, c, prefix, paths, (p) => notify('blob:progress', { op: 'upload', ...p }));
   });
-  handle('blob:download', async (pid, acc, c, names, prefix) => {
-    const r = await dialog.showOpenDialog(win, { title: 'Download to…', buttonLabel: 'Download Here', defaultPath: app.getPath('downloads'), properties: ['openDirectory', 'createDirectory'] });
+  handle('blob:download', async (pid, acc, c, names, prefix, into) => {
+    const r = await dialog.showOpenDialog(win, { title: into ? `Download “${into}” to…` : 'Download to…', buttonLabel: 'Download Here', defaultPath: app.getPath('downloads'), properties: ['openDirectory', 'createDirectory'] });
     if (r.canceled || !r.filePaths.length) return null;
-    const files = await cloud.blobDownload(profileOf(pid), acc, c, names, r.filePaths[0], prefix, (p) => notify('blob:progress', { op: 'download', ...p }));
+    const dest = into ? path.join(r.filePaths[0], path.basename(into)) : r.filePaths[0];
+    const files = await cloud.blobDownload(profileOf(pid), acc, c, names, dest, prefix, (p) => notify('blob:progress', { op: 'download', ...p }));
     return { dir: r.filePaths[0], files };
   });
+  handle('blob:mkdir', (pid, acc, c, key) => cloud.blobMkdir(profileOf(pid), acc, c, key));
   handle('blob:delete', (pid, acc, c, names) => cloud.blobDelete(profileOf(pid), acc, c, names));
   handle('blob:sas', (pid, acc, c, name, hours) => cloud.blobSas(profileOf(pid), acc, c, name, hours));
   handle('blob:preview', (pid, acc, c, name) => cloud.blobPreview(profileOf(pid), acc, c, name));
@@ -144,6 +146,7 @@ function buildMenu() {
       { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'File', submenu: [
       { label: 'Upload…', accelerator: 'Cmd+U', click: () => send('upload') },
+      { label: 'New Folder…', accelerator: 'Cmd+Shift+N', click: () => send('mkdir') },
       { label: 'Close Panel', accelerator: 'Cmd+W', click: () => send('close') }] },
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' },
       { label: 'Find Resource…', accelerator: 'Cmd+K', click: () => send('find') },

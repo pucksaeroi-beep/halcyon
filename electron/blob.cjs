@@ -44,6 +44,17 @@ function collectFiles(paths) {
   return out;
 }
 
+/** Blob Storage has no real folders: a folder exists while a blob is inside it. New folders get this empty marker. */
+const FOLDER_MARKER = '.keep';
+const isMarker = (name) => name === FOLDER_MARKER || name.endsWith('/' + FOLDER_MARKER);
+
+/** Normalised folder key ("a/b/") for a new folder, or throws on a bad name. */
+function folderKey(key) {
+  const parts = String(key || '').split('/').filter(Boolean);
+  if (!parts.length || parts.some((p) => p === '.' || p === '..' || p.includes('\\'))) throw new Error('That folder name isn’t allowed.');
+  return parts.join('/') + '/';
+}
+
 /** Valid container name per Azure rules. Returns an error message or null. */
 function containerNameError(n) {
   if (!/^[a-z0-9](?!.*--)[a-z0-9-]{1,61}[a-z0-9]$/.test(n || '')) return 'Use 3–63 lowercase letters, digits and single dashes; start and end with a letter or digit.';
@@ -116,6 +127,7 @@ class BlobExplorer {
     for await (const item of cc.listBlobsByHierarchy('/', { prefix })) {
       if (folders.length + blobs.length >= limit) { more = true; break; }
       if (item.kind === 'prefix') folders.push({ prefix: item.name, name: item.name.slice(prefix.length).replace(/\/$/, '') });
+      else if (isMarker(item.name)) continue;
       else blobs.push({
         name: item.name, base: item.name.slice(prefix.length), size: item.properties.contentLength,
         modified: item.properties.lastModified?.getTime() || null, contentType: item.properties.contentType || null,
@@ -135,7 +147,7 @@ class BlobExplorer {
   async expand(cc, names) {
     const all = [];
     for (const n of names) {
-      if (n.endsWith('/')) all.push(...(await this.namesUnder(cc, n)));
+      if (n === '' || n.endsWith('/')) all.push(...(await this.namesUnder(cc, n)));
       else all.push(n);
     }
     return [...new Set(all)];
@@ -166,8 +178,9 @@ class BlobExplorer {
   async download(profile, accountId, container, names, destDir, prefix = '', onProgress = () => {}) {
     const { svc } = await this.client(profile, accountId);
     const cc = svc.getContainerClient(container);
-    const all = await this.expand(cc, names);
+    const all = (await this.expand(cc, names)).filter((n) => !isMarker(n));
     const written = [];
+    fs.mkdirSync(destDir, { recursive: true });
     for (let i = 0; i < all.length; i++) {
       const rel = all[i].startsWith(prefix) ? all[i].slice(prefix.length) : all[i];
       const dest = path.join(destDir, ...rel.split('/'));
@@ -178,6 +191,14 @@ class BlobExplorer {
       onProgress({ file: all[i], done: i + 1, count: all.length });
     }
     return written;
+  }
+
+  /** Creates an empty folder (a zero-byte marker blob inside it). Returns the folder key. */
+  async mkdir(profile, accountId, container, key) {
+    const k = folderKey(key);
+    const { svc } = await this.client(profile, accountId);
+    await svc.getContainerClient(container).getBlockBlobClient(k + FOLDER_MARKER).upload('', 0, { blobHTTPHeaders: { blobContentType: 'application/x-directory-marker' } });
+    return k;
   }
 
   async remove(profile, accountId, container, names) {
@@ -226,4 +247,4 @@ class BlobExplorer {
   forget(accountId) { for (const k of [...this.clients.keys()]) if (k.endsWith('|' + accountId)) this.clients.delete(k); }
 }
 
-module.exports = { BlobExplorer, contentTypeOf, isTextType, isImageType, blobNameFor, collectFiles, containerNameError };
+module.exports = { BlobExplorer, FOLDER_MARKER, isMarker, folderKey, contentTypeOf, isTextType, isImageType, blobNameFor, collectFiles, containerNameError };

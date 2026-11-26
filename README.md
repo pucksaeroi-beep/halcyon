@@ -48,8 +48,9 @@ The Azure Portal can do everything, but it's slow and every task takes many clic
 <td><h3>Blob Storage browser</h3>
 Containers on the left, folders and files in the middle, preview on the right (images, text, JSON, Markdown, CSV).
 <ul>
-<li>Drag files or whole folders in to upload, with progress</li>
-<li>Download several files or folders at once</li>
+<li>Drag files or whole folders in to upload, with progress; drop onto a folder row to upload straight into it</li>
+<li><b>New Folder</b> (<kbd>⇧⌘N</kbd>), kept with a hidden <code>.keep</code> marker so empty folders don't vanish</li>
+<li>Download several files or folders at once, or <b>Download Folder</b> with nothing selected to save the whole folder or container, sub-folders included</li>
 <li><b>Share Link</b>: a read-only SAS URL that expires in 1 hour, 1 day or 7 days</li>
 <li>Create and delete containers; delete asks first</li>
 <li>Uses the account key when allowed, or your Entra ID token (user-delegation SAS) when shared keys are off</li>
@@ -85,6 +86,7 @@ Also supported with highlights and JSON: Container Registry (repositories, tags,
 | <kbd>↑</kbd> <kbd>↓</kbd> | Move through resources or files |
 | <kbd>⌘1</kbd> / <kbd>⌘2</kbd> | Overview / All resources |
 | <kbd>⌘U</kbd> | Upload to the open container |
+| <kbd>⇧⌘N</kbd> | New folder in the open container |
 | <kbd>⌘R</kbd> | Refresh |
 | <kbd>⇧⌘O</kbd> | Open the selected resource in the Azure Portal |
 | <kbd>⌘,</kbd> | Profiles & sign-in |
@@ -146,7 +148,7 @@ Screenshots are taken from the built-in demo data (`HALCYON_MOCK=1`); every name
 **Halcyon** คือแอป Mac สำหรับใช้งาน Azure แทน Azure Portal ที่ช้าและต้องกดหลายขั้นตอน เปิดแอปแล้วเห็นทุก resource ใน subscription แยกตามประเภทบริการ ค้นหาได้ทันที และกด **⌘K** เพื่อกระโดดไปที่ resource ไหนก็ได้
 
 **ทำอะไรได้บ้าง**
-- **Blob Storage ใช้เหมือน Finder:** มีโฟลเดอร์ ลากไฟล์หรือโฟลเดอร์มาวางเพื่ออัปโหลดได้ ดูตัวอย่างรูปหรือไฟล์ข้อความได้ เลือกดาวน์โหลดทีละหลายไฟล์ได้ และสร้าง **ลิงก์แชร์แบบอ่านอย่างเดียว** ที่หมดอายุเองใน 1 ชม. / 1 วัน / 7 วัน
+- **Blob Storage ใช้เหมือน Finder:** สร้างโฟลเดอร์ได้ (⇧⌘N) ลากไฟล์หรือโฟลเดอร์มาวางเพื่ออัปโหลดได้ (วางบนโฟลเดอร์เพื่ออัปโหลดเข้าโฟลเดอร์นั้น) ดูตัวอย่างรูปหรือไฟล์ข้อความได้ ดาวน์โหลดทีละหลายไฟล์หรือ **ทั้งโฟลเดอร์** ได้ และสร้าง **ลิงก์แชร์แบบอ่านอย่างเดียว** ที่หมดอายุเองใน 1 ชม. / 1 วัน / 7 วัน
 - **Key Vault:** ดูรายชื่อ secret แต่ค่าจริงจะดึงมาเฉพาะตอนกด 👁 หรือกดคัดลอก เพิ่ม secret ใหม่ได้ และดูวันหมดอายุของ key/cert ได้
 - **AI Foundry:** ดู model deployment และ project คัดลอก endpoint และ key ได้ในคลิกเดียว
 - **PostgreSQL:** กด **Stop/Start** ได้ (ช่วยประหยัดค่า compute) มีคำสั่ง `psql` พร้อมใช้ และกดอนุญาต IP ของเครื่องนี้ได้ในคลิกเดียว

@@ -2,7 +2,7 @@
 // A fake Azure for demos, screenshots and tests (HALCYON_MOCK=1). Every name, key and number here is made up.
 const fs = require('fs');
 const path = require('path');
-const { contentTypeOf, isTextType, isImageType, blobNameFor, collectFiles, containerNameError } = require('./blob.cjs');
+const { contentTypeOf, isTextType, isImageType, blobNameFor, collectFiles, containerNameError, FOLDER_MARKER, isMarker, folderKey } = require('./blob.cjs');
 
 const SUB_A = '00000000-1111-4222-8333-444444444444';
 const SUB_B = '00000000-5555-4666-8777-888888888888';
@@ -197,6 +197,7 @@ function createMockCloud({ latency = 120 } = {}) {
         const rest = name.slice(prefix.length);
         const i = rest.indexOf('/');
         if (i >= 0) folders.set(rest.slice(0, i), prefix + rest.slice(0, i + 1));
+        else if (isMarker(name)) continue;
         else out.push({ name, base: rest, size: sizeOf(b), modified: b.modified, contentType: contentTypeOf(name), tier: b.tier || 'Hot' });
       }
       return { folders: [...folders.entries()].sort().map(([n, pfx]) => ({ name: n, prefix: pfx })), blobs: out.sort((a, b) => a.base.localeCompare(b.base)), more: false };
@@ -214,8 +215,9 @@ function createMockCloud({ latency = 120 } = {}) {
     },
     async blobDownload(p, id, c, names, dest, prefix = '', onProgress = () => {}) {
       const all = cont(id, c);
-      const list = names.flatMap((n) => (n.endsWith('/') ? Object.keys(all).filter((k) => k.startsWith(n)) : [n]));
+      const list = names.flatMap((n) => (n === '' || n.endsWith('/') ? Object.keys(all).filter((k) => k.startsWith(n)) : [n])).filter((n) => !isMarker(n));
       const written = [];
+      fs.mkdirSync(dest, { recursive: true });
       for (const n of list) {
         const out = path.join(dest, ...n.slice(n.startsWith(prefix) ? prefix.length : 0).split('/'));
         fs.mkdirSync(path.dirname(out), { recursive: true });
@@ -225,6 +227,7 @@ function createMockCloud({ latency = 120 } = {}) {
       }
       return written;
     },
+    async blobMkdir(p, id, c, key) { const k = folderKey(key); cont(id, c)[k + FOLDER_MARKER] = { body: Buffer.alloc(0), modified: Date.now(), tier: 'Hot' }; return k; },
     async blobDelete(p, id, c, names) {
       const all = cont(id, c);
       let n = 0;

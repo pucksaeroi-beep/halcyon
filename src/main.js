@@ -209,6 +209,7 @@ api.on.menu((cmd, arg) => {
   else if (cmd === 'toggle-sidebar') actions.toggleSidebar();
   else if (cmd === 'close') { if (document.querySelector('.modal-back')) return; if (S.selected) actions.close(); }
   else if (cmd === 'upload') document.dispatchEvent(new CustomEvent('halcyon:upload'));
+  else if (cmd === 'mkdir') document.dispatchEvent(new CustomEvent('halcyon:mkdir'));
 });
 
 // Don't let a file dropped outside a drop zone navigate the window away.

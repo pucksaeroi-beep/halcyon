@@ -120,36 +120,38 @@ export function blobPanel(ctx) {
       const p = acc;
       crumbs.push(h('span', { class: 'crumb-sep' }, icon('chevronRight')), h('button', { class: 'crumb', onclick: () => openContainer(st.container, p) }, part));
     }
-    const sel = selected();
-    const files = sel.filter((i) => !i.folder);
     const filter = h('input', { class: 'input sm bl-filter', placeholder: 'Filter', value: st.filter, oninput: (e) => { st.filter = e.target.value; drawRows(); } });
-
-    const toolbar = h('div', { class: 'bl-toolbar' },
-      h('div', { class: 'crumbs' }, crumbs),
-      h('div', { class: 'bl-actions' },
-      filter,
-      h('button', { class: 'btn sm primary', onclick: () => upload(), title: 'Upload files or folders (⌘U) — or drop them here' }, icon('upload'), 'Upload'),
-      h('button', { class: 'btn sm', disabled: !sel.length, onclick: download, title: 'Download' }, icon('download'), h('span', { class: 'lbl' }, 'Download')),
-      h('button', { class: 'btn sm', disabled: files.length !== 1, onclick: (e) => shareMenu(e.currentTarget, files[0]), title: 'Share a read-only link' }, icon('link'), h('span', { class: 'lbl' }, 'Share Link')),
-      h('button', { class: 'icon-btn', title: 'Delete', disabled: !sel.length, onclick: remove }, icon('trash')),
-      h('button', { class: 'icon-btn', title: 'Refresh', onclick: load }, icon('refresh'))));
+    const toolbar = h('div', { class: 'bl-toolbar' }, h('div', { class: 'crumbs' }, crumbs), actionsBar(filter));
 
     const rowsBox = h('div', { class: 'bl-rows', tabindex: '0' });
     const status = h('div', { class: 'bl-status' });
-    const dropHint = h('div', { class: 'drop-hint' }, icon('upload'), h('div', {}, 'Drop to upload to ', h('b', {}, `${st.container}/${st.prefix}`)));
+    const dropWhere = h('b', {}, `${st.container}/${st.prefix}`);
+    const dropHint = h('div', { class: 'drop-hint' }, icon('upload'), h('div', {}, 'Drop to upload to ', dropWhere));
     const body = h('div', { class: 'bl-body' },
       h('div', { class: 'bl-thead' }, h('span', { class: 'c-name' }, 'Name'), h('span', { class: 'c-size' }, 'Size'), h('span', { class: 'c-mod' }, 'Modified'), h('span', { class: 'c-tier' }, 'Tier')),
       rowsBox, dropHint);
 
-    // drag & drop upload
+    // drag & drop upload: anywhere in the list, or onto a folder row to upload into that folder
     let depth = 0;
-    body.addEventListener('dragenter', (e) => { if (![...e.dataTransfer.types].includes('Files')) return; depth++; body.classList.add('dropping'); });
-    body.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; body.classList.remove('dropping'); } });
-    body.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+    const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+    const folderRow = (e) => e.target.closest?.('.bl-row.folder[data-key]');
+    const markTarget = (row) => { for (const r of rowsBox.querySelectorAll('.bl-row.drop-into')) if (r !== row) r.classList.remove('drop-into'); row?.classList.add('drop-into'); };
+    body.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; body.classList.add('dropping'); });
+    body.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; body.classList.remove('dropping'); markTarget(null); } });
+    body.addEventListener('dragover', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+      const row = folderRow(e);
+      markTarget(row);
+      dropWhere.textContent = `${st.container}/${row ? row.dataset.key : st.prefix}`;
+    });
     body.addEventListener('drop', (e) => {
       e.preventDefault(); e.stopPropagation(); depth = 0; body.classList.remove('dropping');
-      const paths = api.pathsOf(e.dataTransfer.files);
-      if (paths.length) upload(paths);
+      const row = folderRow(e);
+      markTarget(null);
+      const paths = [...e.dataTransfer.files].map((f) => api.pathOf(f)).filter(Boolean);
+      if (paths.length) upload(paths, row ? row.dataset.key : st.prefix);
+      else toast('Nothing to upload: drop files or folders from Finder.', 'error');
     });
     rowsBox.addEventListener('keydown', onKey);
 
@@ -175,13 +177,42 @@ export function blobPanel(ctx) {
         h('span', { class: 'c-mod', title: it.modified ? fmtDate(it.modified) : '' }, it.folder ? '' : relTime(it.modified)),
         h('span', { class: 'c-tier' }, it.tier ? h('span', { class: 'pill ' + (it.tier || '').toLowerCase() }, it.tier) : '')));
       }
-      if (!list.length) rowsBox.append(h('div', { class: 'empty small' }, icon(st.filter ? 'search' : 'upload'), h('p', {}, st.filter ? `Nothing matches “${st.filter}”` : 'This folder is empty. Drop files here or press Upload.')));
+      if (!list.length) rowsBox.append(h('div', { class: 'empty small' }, icon(st.filter ? 'search' : 'upload'), h('p', {}, st.filter ? `Nothing matches “${st.filter}”` : 'This folder is empty. Drop files or folders here, or press Upload.')));
+      updateStatus();
+    }
+    function updateStatus() {
+      if (!st.items) return;
+      const list = visible();
       const blobs = list.filter((i) => !i.folder);
       const total = blobs.reduce((s, b) => s + (b.size || 0), 0);
       const sel = selected();
       status.textContent = sel.length ? `${sel.length} selected` : `${list.filter((i) => i.folder).length} folders · ${blobs.length} files · ${fmtBytes(total)}${st.more ? ' · showing first 5,000' : ''}`;
     }
     main.redraw = drawRows;
+    main.updateStatus = updateStatus;
+  }
+
+  /** Toolbar buttons; redrawn on its own when the selection changes. */
+  function actionsBar(filter) {
+    const sel = selected();
+    const files = sel.filter((i) => !i.folder);
+    const here = st.prefix ? st.prefix.split('/').filter(Boolean).pop() : st.container;
+    return h('div', { class: 'bl-actions' },
+      filter,
+      h('button', { class: 'btn sm primary', onclick: () => upload(), title: 'Upload files or folders (⌘U) — or drop them here' }, icon('upload'), 'Upload'),
+      h('button', { class: 'btn sm', onclick: newFolder, title: 'New folder (⇧⌘N)' }, icon('folderPlus'), h('span', { class: 'lbl' }, 'New Folder')),
+      h('button', { class: 'btn sm', onclick: download, title: sel.length ? 'Download the selected items' : `Download all of “${here}”` }, icon('download'), h('span', { class: 'lbl' }, sel.length ? 'Download' : 'Download Folder')),
+      h('button', { class: 'btn sm', disabled: files.length !== 1, onclick: (e) => shareMenu(e.currentTarget, files[0]), title: 'Share a read-only link' }, icon('link'), h('span', { class: 'lbl' }, 'Share Link')),
+      h('button', { class: 'icon-btn', title: 'Delete', disabled: !sel.length, onclick: remove }, icon('trash')),
+      h('button', { class: 'icon-btn', title: 'Refresh', onclick: load }, icon('refresh')));
+  }
+
+  /** Update selection highlight and toolbar without rebuilding the rows. */
+  function refreshSelection() {
+    for (const row of main.querySelectorAll('.bl-row[data-key]')) row.classList.toggle('on', st.sel.has(row.dataset.key));
+    const bar = main.querySelector('.bl-actions');
+    if (bar) bar.replaceWith(actionsBar(bar.querySelector('.bl-filter')));
+    main.updateStatus?.();
   }
 
   function goUp() {
@@ -203,7 +234,7 @@ export function blobPanel(ctx) {
     } else {
       st.sel.clear(); st.sel.add(it.key); st.anchor = it.key;
     }
-    drawMain();
+    refreshSelection();
     drawSide();
   }
 
@@ -222,7 +253,7 @@ export function blobPanel(ctx) {
       if (it?.folder) openContainer(st.container, it.key);
     } else if (e.key === 'Backspace' && e.metaKey) { remove(); }
     else if (e.key === 'Backspace' && st.prefix) { goUp(); }
-    else if (e.key === 'a' && e.metaKey) { e.preventDefault(); list.forEach((x) => st.sel.add(x.key)); drawMain(); drawSide(); }
+    else if (e.key === 'a' && e.metaKey) { e.preventDefault(); list.forEach((x) => st.sel.add(x.key)); refreshSelection(); drawSide(); }
   }
 
   function rowMenu(e, it) {
@@ -230,7 +261,8 @@ export function blobPanel(ctx) {
     const one = sel.length === 1 ? sel[0] : null;
     contextMenu(e, [
       one?.folder ? { label: 'Open', icon: 'folder', onClick: () => openContainer(st.container, one.key) } : null,
-      { label: sel.length > 1 ? `Download ${sel.length} Items…` : 'Download…', icon: 'download', onClick: download },
+      one?.folder ? { label: 'Upload Into This Folder…', icon: 'upload', onClick: () => upload(null, one.key) } : null,
+      { label: sel.length > 1 ? `Download ${sel.length} Items…` : one?.folder ? 'Download Folder…' : 'Download…', icon: 'download', onClick: download },
       one && !one.folder ? { label: 'Copy Share Link (1 day)', icon: 'link', onClick: () => share(one, 24) } : null,
       one ? { label: 'Copy URL', icon: 'copy', onClick: () => copyText(blobUrl(st.container, one.key), 'URL copied') } : null,
       one ? { label: 'Copy Path', icon: 'copy', onClick: () => copyText(one.key, 'Path copied') } : null,
@@ -248,7 +280,7 @@ export function blobPanel(ctx) {
     if (!one) { clear(side); return; }
     const my = ++pseq;
     clear(side).append(h('div', { class: 'pv-head' }, icon(fileIcon(one.name, one.contentType)), h('span', { class: 'ell strong' }, one.name),
-      h('button', { class: 'icon-btn sm', title: 'Close', onclick: () => { st.sel.clear(); drawMain(); drawSide(); } }, icon('x'))), loading());
+      h('button', { class: 'icon-btn sm', title: 'Close', onclick: () => { st.sel.clear(); refreshSelection(); drawSide(); } }, icon('x'))), loading());
     let p;
     try { p = await call('preview', st.container, one.key); } catch (e) { if (my === pseq) clear(side).append(errorBox(e)); return; }
     if (my !== pseq) return;
@@ -257,7 +289,7 @@ export function blobPanel(ctx) {
         : h('div', { class: 'pv-none' }, icon(fileIcon(p.name, p.contentType)), h('span', { class: 'muted sm' }, p.size > 8e6 ? 'Too large to preview' : 'No preview'));
     clear(side).append(
       h('div', { class: 'pv-head' }, icon(fileIcon(one.name, one.contentType)), h('span', { class: 'ell strong', title: one.key }, one.name),
-        h('button', { class: 'icon-btn sm', title: 'Close', onclick: () => { st.sel.clear(); drawMain(); drawSide(); } }, icon('x'))),
+        h('button', { class: 'icon-btn sm', title: 'Close', onclick: () => { st.sel.clear(); refreshSelection(); drawSide(); } }, icon('x'))),
       view,
       h('div', { class: 'pv-actions' },
         h('button', { class: 'btn sm', onclick: download }, icon('download'), 'Download'),
@@ -270,32 +302,49 @@ export function blobPanel(ctx) {
   }
 
   // ---------- actions ----------
-  async function upload(paths) {
+  async function upload(paths, into = st.prefix) {
     if (!st.container || st.busy) return;
     st.busy = { op: 'upload', done: 0, count: 0 };
     drawMain();
     try {
-      const r = await call('upload', st.container, st.prefix, paths || null);
+      const r = await call('upload', st.container, into, paths || null);
       if (r) toast(`Uploaded ${r.count} file${r.count === 1 ? '' : 's'}${r.bytes ? ' · ' + fmtBytes(r.bytes) : ''}`, 'ok');
     } catch (e) { toast(e.message, 'error', 7000); }
     st.busy = null;
     load();
   }
 
+  /** Downloads the selection; with nothing selected, the whole folder (or container) you're in. */
   async function download() {
+    if (st.busy || !st.container) return;
     const sel = selected();
-    if (!sel.length || st.busy) return;
+    // Nothing selected → the current folder, saved as a folder of the same name.
+    const names = sel.length ? sel.map((i) => i.key) : [st.prefix];
+    const into = sel.length ? '' : (st.prefix ? st.prefix.split('/').filter(Boolean).pop() : st.container);
     st.busy = { op: 'download', done: 0, count: 0 };
     drawMain();
     try {
-      const r = await call('download', st.container, sel.map((i) => i.key), st.prefix);
+      const r = await call('download', st.container, names, st.prefix, into);
       if (r) {
-        toast(`Downloaded ${r.files.length} file${r.files.length === 1 ? '' : 's'}`, 'ok');
+        if (!r.files.length) toast('Nothing to download: the folder is empty.');
+        else toast(`Downloaded ${r.files.length} file${r.files.length === 1 ? '' : 's'}`, 'ok');
         if (r.files[0]) api.shell.reveal(r.files[0]);
       }
     } catch (e) { toast(e.message, 'error', 7000); }
     st.busy = null;
     drawMain();
+  }
+
+  async function newFolder() {
+    if (!st.container) return;
+    const name = (await promptBox({ title: 'New folder', label: `Inside ${st.container}/${st.prefix}`, ok: 'Create' }))?.trim();
+    if (!name) return;
+    if (/[\\/]/.test(name) || name === '.' || name === '..') { toast('A folder name can’t contain / or \\.', 'error'); return; }
+    try {
+      const key = await call('mkdir', st.container, st.prefix + name);
+      toast(`Created folder ${name}`, 'ok');
+      openContainer(st.container, key);
+    } catch (e) { toast(e.message, 'error', 7000); }
   }
 
   async function remove() {
@@ -343,6 +392,8 @@ export function blobPanel(ctx) {
   });
   const onUpload = () => { if (!root.isConnected) return document.removeEventListener('halcyon:upload', onUpload); upload(); };
   document.addEventListener('halcyon:upload', onUpload);
+  const onMkdir = () => { if (!root.isConnected) return document.removeEventListener('halcyon:mkdir', onMkdir); newFolder(); };
+  document.addEventListener('halcyon:mkdir', onMkdir);
 
   loadContainers();
   return root;

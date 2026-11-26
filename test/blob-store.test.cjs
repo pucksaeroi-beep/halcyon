@@ -90,3 +90,38 @@ test('mock cloud: upload, list, download and delete round-trip', async () => {
   const sas = await c.blobSas(p, acc.id, 'assets', 'robots.txt', 1);
   assert.match(sas.url, /sp=r/);
 });
+
+test('new folders: names are normalised and the marker blob stays hidden', async () => {
+  const { folderKey, isMarker } = require('../electron/blob.cjs');
+  assert.equal(folderKey('docs/2026'), 'docs/2026/');
+  assert.equal(folderKey('/a//b/'), 'a/b/');
+  assert.throws(() => folderKey('../x'), /allowed/);
+  assert.throws(() => folderKey(''), /allowed/);
+  assert.ok(isMarker('a/b/.keep') && isMarker('.keep') && !isMarker('a/keep'));
+
+  const cloud = createMockCloud({ latency: 0 });
+  const [p] = MOCK_PROFILES;
+  const subs = await cloud.subscriptions(p);
+  const acc = (await cloud.resources(p, subs[0].id)).find((r) => r.type === 'Microsoft.Storage/storageAccounts');
+  const key = await cloud.blobMkdir(p, acc.id, 'assets', 'reports/2026');
+  assert.equal(key, 'reports/2026/');
+  const top = await cloud.blobList(p, acc.id, 'assets', '');
+  assert.ok(top.folders.some((f) => f.prefix === 'reports/'), 'the new folder shows up');
+  const inside = await cloud.blobList(p, acc.id, 'assets', key);
+  assert.equal(inside.blobs.length, 0, 'the .keep marker is not listed');
+});
+
+test('downloading a folder or a whole container keeps the tree and skips markers', async () => {
+  const cloud = createMockCloud({ latency: 0 });
+  const [p] = MOCK_PROFILES;
+  const subs = await cloud.subscriptions(p);
+  const acc = (await cloud.resources(p, subs[0].id)).find((r) => r.type === 'Microsoft.Storage/storageAccounts');
+  await cloud.blobMkdir(p, acc.id, 'assets', 'brand/empty');
+  const dir = tmp();
+  const files = await cloud.blobDownload(p, acc.id, 'assets', ['brand/'], path.join(dir, 'brand'), 'brand/');
+  assert.ok(files.length > 0);
+  assert.ok(files.every((f) => f.startsWith(path.join(dir, 'brand') + path.sep)));
+  assert.ok(!files.some((f) => f.endsWith('.keep')));
+  const whole = await cloud.blobDownload(p, acc.id, 'assets', [''], path.join(dir, 'assets'), '');
+  assert.ok(whole.length >= files.length, 'an empty name means the whole container');
+});
