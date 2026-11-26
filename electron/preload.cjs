@@ -1,0 +1,26 @@
+'use strict';
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+const call = async (ch, ...args) => {
+  const r = await ipcRenderer.invoke(ch, ...args);
+  if (!r.ok) throw new Error(r.error);
+  return r.value;
+};
+const on = (ch) => (fn) => { const h = (_e, ...a) => fn(...a); ipcRenderer.on(ch, h); return () => ipcRenderer.removeListener(ch, h); };
+
+const CHANNELS = [
+  'app:state', 'settings:set', 'state:select', 'state:recent',
+  'profile:add', 'profile:update', 'profile:remove', 'profile:whoami', 'profile:login', 'profile:logout',
+  'arm:subscriptions', 'arm:resources', 'arm:groups', 'arm:resource', 'arm:cost', 'arm:action',
+  'blob:containers', 'blob:createContainer', 'blob:deleteContainer', 'blob:list', 'blob:upload', 'blob:download', 'blob:delete', 'blob:sas', 'blob:preview',
+  'shell:open', 'shell:reveal', 'clipboard:write', 'net:myip',
+];
+const api = {};
+for (const ch of CHANNELS) {
+  const [ns, fn] = ch.split(':');
+  (api[ns] ||= {})[fn] = (...a) => call(ch, ...a);
+}
+api.on = { menu: on('menu'), blobProgress: on('blob:progress') };
+/** Local paths of files dropped onto the window (File.path is gone in modern Electron). */
+api.pathsOf = (files) => [...files].map((f) => webUtils.getPathForFile(f)).filter(Boolean);
+contextBridge.exposeInMainWorld('halcyon', api);

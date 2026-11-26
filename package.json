@@ -1,0 +1,54 @@
+{
+  "name": "halcyon",
+  "productName": "Halcyon",
+  "version": "1.0.0",
+  "description": "A calm, fast Azure explorer for macOS — Blob Storage, Key Vault, AI Foundry, PostgreSQL, Redis, Service Bus, Log Analytics and costs, signed in through the Azure CLI",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "demo": "vite build && HALCYON_MOCK=1 electron .",
+    "build": "vite build",
+    "start": "vite build && electron .",
+    "test": "node --test test/*.test.cjs",
+    "dist": "vite build && electron-builder --mac --publish never",
+    "install-app": "npm run dist && node scripts/install-app.mjs",
+    "release": "npm run dist && node scripts/release.mjs"
+  },
+  "build": {
+    "appId": "local.halcyon.app",
+    "productName": "Halcyon",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**",
+      "dist/**",
+      "package.json"
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "dir"
+        }
+      ],
+      "category": "public.app-category.developer-tools",
+      "identity": null,
+      "icon": "build/icon.icns",
+      "hardenedRuntime": false,
+      "darkModeSupport": true
+    },
+    "npmRebuild": false
+  },
+  "devDependencies": {
+    "electron": "^39.8.10",
+    "electron-builder": "^25.1.8",
+    "vite": "^6.4.6"
+  },
+  "dependencies": {
+    "@azure/storage-blob": "^12.34.0"
+  }
+}

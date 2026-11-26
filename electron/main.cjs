@@ -1,0 +1,183 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, protocol, net, dialog, shell, Menu, nativeTheme, clipboard } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const { pathToFileURL } = require('url');
+const { Store } = require('./store.cjs');
+const { discoverProfiles } = require('./az.cjs');
+
+app.setName('Halcyon');
+// Test hooks: a throwaway data dir, mock Azure, and a scripted run (screenshots, smoke tests).
+if (process.env.HALCYON_USER_DATA) app.setPath('userData', process.env.HALCYON_USER_DATA);
+const MOCK = process.env.HALCYON_MOCK === '1';
+const DEV_URL = process.env.VITE_DEV_SERVER_URL;
+const DIST = path.join(__dirname, '..', 'dist');
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'halcyon', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+
+let store;
+let cloud;
+let win = null;
+
+const profileOf = (pid) => store.profile(pid);
+const notify = (ch, ...a) => win?.webContents.send(ch, ...a);
+
+function handle(ch, fn) {
+  ipcMain.handle(ch, async (_e, ...args) => {
+    try { return { ok: true, value: await fn(...args) }; } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+  });
+}
+
+function registerIpc() {
+  handle('app:state', () => ({ ...store.data, mock: MOCK, azPath: cloud.azPath(), version: app.getVersion() }));
+  handle('settings:set', (patch) => {
+    Object.assign(store.data.settings, patch);
+    if ('theme' in patch) nativeTheme.themeSource = patch.theme || 'system';
+    store.save();
+    return store.data.settings;
+  });
+  handle('state:select', ({ profileId, subscriptionId }) => {
+    if (profileId) { profileOf(profileId); store.data.profileId = profileId; }
+    if (subscriptionId && store.data.profileId) store.data.subs[store.data.profileId] = subscriptionId;
+    store.save();
+    return true;
+  });
+  handle('state:recent', (id) => { store.pushRecent(id); return store.data.recent; });
+
+  handle('profile:add', (p) => store.addProfile(p));
+  handle('profile:update', (id, patch) => store.updateProfile(id, patch));
+  handle('profile:remove', (id) => { store.removeProfile(id); return store.data.profiles; });
+  handle('profile:whoami', (id) => cloud.whoami(profileOf(id)));
+  handle('profile:login', async (id) => { await cloud.login(profileOf(id)); cloud.forget(profileOf(id)); return cloud.whoami(profileOf(id)); });
+  handle('profile:logout', async (id) => { await cloud.logout(profileOf(id)); return true; });
+
+  handle('arm:subscriptions', (pid) => cloud.subscriptions(profileOf(pid)));
+  handle('arm:resources', (pid, sub) => cloud.resources(profileOf(pid), sub));
+  handle('arm:groups', (pid, sub) => cloud.groups(profileOf(pid), sub));
+  handle('arm:resource', (pid, id) => cloud.resource(profileOf(pid), id));
+  handle('arm:cost', (pid, sub) => cloud.cost(profileOf(pid), sub));
+  handle('arm:action', (pid, id, action, args) => cloud.action(profileOf(pid), id, action, args));
+
+  handle('blob:containers', (pid, acc) => cloud.blobContainers(profileOf(pid), acc));
+  handle('blob:createContainer', (pid, acc, name) => cloud.blobCreateContainer(profileOf(pid), acc, name));
+  handle('blob:deleteContainer', (pid, acc, name) => cloud.blobDeleteContainer(profileOf(pid), acc, name));
+  handle('blob:list', (pid, acc, c, prefix) => cloud.blobList(profileOf(pid), acc, c, prefix));
+  handle('blob:upload', async (pid, acc, c, prefix, paths) => {
+    if (!paths?.length) {
+      const r = await dialog.showOpenDialog(win, { title: 'Upload to ' + c, properties: ['openFile', 'openDirectory', 'multiSelections'] });
+      if (r.canceled || !r.filePaths.length) return null;
+      paths = r.filePaths;
+    }
+    return cloud.blobUpload(profileOf(pid), acc, c, prefix, paths, (p) => notify('blob:progress', { op: 'upload', ...p }));
+  });
+  handle('blob:download', async (pid, acc, c, names, prefix) => {
+    const r = await dialog.showOpenDialog(win, { title: 'Download to…', buttonLabel: 'Download Here', defaultPath: app.getPath('downloads'), properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled || !r.filePaths.length) return null;
+    const files = await cloud.blobDownload(profileOf(pid), acc, c, names, r.filePaths[0], prefix, (p) => notify('blob:progress', { op: 'download', ...p }));
+    return { dir: r.filePaths[0], files };
+  });
+  handle('blob:delete', (pid, acc, c, names) => cloud.blobDelete(profileOf(pid), acc, c, names));
+  handle('blob:sas', (pid, acc, c, name, hours) => cloud.blobSas(profileOf(pid), acc, c, name, hours));
+  handle('blob:preview', (pid, acc, c, name) => cloud.blobPreview(profileOf(pid), acc, c, name));
+
+  handle('shell:open', (url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
+  handle('shell:reveal', (p) => shell.showItemInFolder(p));
+  handle('clipboard:write', (t) => clipboard.writeText(String(t)));
+  handle('net:myip', async () => {
+    if (MOCK) return '203.0.113.7';
+    const r = await fetch('https://api.ipify.org?format=json');
+    return (await r.json()).ip;
+  });
+}
+
+// ---------------- window ----------------
+function createWindow() {
+  const b = store.data.bounds || {};
+  win = new BrowserWindow({
+    width: b.width || 1440, height: b.height || 900, x: b.x, y: b.y, minWidth: 960, minHeight: 600,
+    titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 16 },
+    ...(process.env.HALCYON_SCRIPT ? { backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b1c1f' : '#f4f5f7' } : { vibrancy: 'sidebar', visualEffectState: 'followWindow', backgroundColor: '#00000000' }),
+    show: false,
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false },
+  });
+  win.once('ready-to-show', () => win.show());
+  const remember = () => { if (!win.isMinimized() && !win.isFullScreen()) { store.data.bounds = win.getBounds(); store.save(); } };
+  win.on('resized', remember);
+  win.on('moved', remember);
+  win.on('closed', () => { win = null; });
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => {
+    const ok = DEV_URL ? url.startsWith(DEV_URL) : url.startsWith('halcyon://app/');
+    if (!ok) { e.preventDefault(); if (/^https:\/\//.test(url)) shell.openExternal(url); }
+  });
+  if (DEV_URL) win.loadURL(DEV_URL);
+  else win.loadURL('halcyon://app/index.html');
+  if (process.env.HALCYON_SCRIPT) win.webContents.once('did-finish-load', () => runScript(process.env.HALCYON_SCRIPT));
+}
+
+async function runScript(file) {
+  const steps = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  win.webContents.on('console-message', (e) => { console.log('[renderer]', e.level, e.message, e.sourceId ? e.sourceId.split('/').pop() + ':' + e.lineNumber : ''); });
+  await wait(1200);
+  for (const st of steps) {
+    try {
+      if (st.size) win.setContentSize(st.size[0], st.size[1]);
+      if (st.theme) nativeTheme.themeSource = st.theme;
+      if (st.main) { const r = await eval(`(async () => { ${st.main} })()`); if (r !== undefined) console.log('[main]', JSON.stringify(r)); }
+      if (st.eval) { const r = await win.webContents.executeJavaScript(st.eval, true); if (r !== undefined) console.log('[eval]', JSON.stringify(r)); }
+      if (st.key) { win.webContents.sendInputEvent({ type: 'keyDown', keyCode: st.key, modifiers: st.mods || [] }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: st.key, modifiers: st.mods || [] }); }
+      if (st.type) for (const ch of st.type) win.webContents.sendInputEvent({ type: 'char', keyCode: ch });
+      await wait(st.wait ?? 400);
+      if (st.shot) fs.writeFileSync(st.shot, (await win.webContents.capturePage()).toPNG());
+    } catch (e) { console.log('[step error]', e.message); }
+  }
+  app.exit(0);
+}
+
+function send(cmd, arg) { win?.webContents.send('menu', cmd, arg); }
+function buildMenu() {
+  const t = [
+    { label: 'Halcyon', submenu: [
+      { role: 'about' }, { type: 'separator' },
+      { label: 'Profiles & Sign-in…', accelerator: 'Cmd+,', click: () => send('profiles') },
+      { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
+    { label: 'File', submenu: [
+      { label: 'Upload…', accelerator: 'Cmd+U', click: () => send('upload') },
+      { label: 'Close Panel', accelerator: 'Cmd+W', click: () => send('close') }] },
+    { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' },
+      { label: 'Find Resource…', accelerator: 'Cmd+K', click: () => send('find') },
+      { label: 'Filter List', accelerator: 'Cmd+F', click: () => send('filter') }] },
+    { label: 'View', submenu: [
+      { label: 'Overview', accelerator: 'Cmd+1', click: () => send('nav', 'overview') },
+      { label: 'All Resources', accelerator: 'Cmd+2', click: () => send('nav', 'all') },
+      { label: 'Toggle Sidebar', accelerator: 'Cmd+B', click: () => send('toggle-sidebar') },
+      { type: 'separator' },
+      { label: 'Refresh', accelerator: 'Cmd+R', click: () => send('refresh') },
+      { label: 'Open in Azure Portal', accelerator: 'Cmd+Shift+O', click: () => send('portal') },
+      { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' },
+      { label: 'Developer Tools', accelerator: 'Alt+Cmd+I', click: () => win?.webContents.toggleDevTools() }] },
+    { role: 'windowMenu' },
+    { role: 'help', submenu: [{ label: 'Halcyon on GitHub', click: () => shell.openExternal('https://github.com/pucksaeroi-beep/halcyon') }] },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(t));
+}
+
+app.whenReady().then(() => {
+  let mock = null;
+  if (MOCK) mock = require('./mock.cjs');
+  store = new Store(app.getPath('userData'), { seedProfiles: () => (MOCK ? mock.MOCK_PROFILES : discoverProfiles()) });
+  cloud = MOCK ? mock.createMockCloud() : require('./cloud.cjs').createCloud();
+  if (store.data.settings.theme && store.data.settings.theme !== 'system') nativeTheme.themeSource = store.data.settings.theme;
+  protocol.handle('halcyon', (req) => {
+    const u = new URL(req.url);
+    const p = path.normalize(path.join(DIST, decodeURIComponent(u.pathname)));
+    if (!p.startsWith(DIST)) return new Response('forbidden', { status: 403 });
+    return net.fetch(pathToFileURL(p).toString());
+  });
+  registerIpc();
+  buildMenu();
+  createWindow();
+  app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
+});
+app.on('window-all-closed', () => app.quit());
