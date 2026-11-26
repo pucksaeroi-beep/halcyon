@@ -424,3 +424,13 @@ body.mock .sidebar, html[data-theme] .sidebar { background: color-mix(in srgb, v
 .gs-krow { display: flex; align-items: center; gap: 10px; }
 .gs-krow .gs-keys { width: 74px; flex: none; }
 @media (max-width: 1100px) { .guide-toc { display: none; } }
+
+/* Network / proxy */
+.proxy-chip { max-width: 170px; }
+.proxy-chip.on { color: var(--accent); }
+.proxy-result { display: flex; flex-direction: column; gap: 6px; }
+.proxy-result:empty { display: none; }
+.proxy-row { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; background: var(--bg-2); font-size: 12px; min-width: 0; }
+.proxy-row > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proxy-row.ok svg { color: var(--ok, #2e9d5b); }
+.proxy-row.bad svg { color: var(--danger, #d14b4b); }

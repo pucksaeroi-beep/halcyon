@@ -2,6 +2,7 @@ import { h, icon, clear } from '../ui/h.js';
 import { modal, toast, confirmBox } from '../ui/overlay.js';
 import { S, actions, render } from '../main.js';
 import { profileColor } from '../views/sidebar.js';
+import { openProxy, proxyLabel } from './proxy.js';
 
 const api = window.halcyon;
 
@@ -19,6 +20,7 @@ export function openProfiles() {
           h('div', { class: 'mono sm muted ell' }, p.configDir + (p.tenant ? `  ·  tenant ${p.tenant}` : '')),
           status),
         h('span', { class: 'grow' }),
+        h('button', { class: 'btn sm ghost proxy-chip' + ((p.proxy?.mode || 'system') === 'custom' ? ' on' : ''), title: 'Network: how this profile reaches Azure (proxy / no proxy)', onclick: () => openProxy(p.id, { onSaved: draw }) }, icon('globe'), h('span', { class: 'ell' }, proxyLabel(p))),
         p.id !== S.profileId ? h('button', { class: 'btn sm', onclick: () => { m.close(); actions.selectProfile(p.id); } }, 'Use') : null,
         who?.signedIn
           ? h('button', { class: 'btn sm ghost', onclick: async () => { await actions.logout(p.id); draw(); } }, icon('logout'), 'Sign out')

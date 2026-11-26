@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { normalize: normalizeProxy, parseProxy } = require('./proxy.cjs');
 
 const DEFAULTS = {
   profiles: [],
@@ -57,6 +58,11 @@ class Store {
   updateProfile(id, patch) {
     const p = this.profile(id);
     for (const k of ['name', 'tenant', 'color']) if (k in patch) p[k] = patch[k] ? String(patch[k]).trim() : undefined;
+    if ('proxy' in patch) {
+      const proxy = normalizeProxy(patch.proxy);
+      if (proxy.mode === 'custom') parseProxy(proxy.url); // throws a readable error for a bad address
+      p.proxy = proxy;
+    }
     this.save();
     return p;
   }

@@ -1,11 +1,15 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, protocol, net, dialog, shell, Menu, nativeTheme, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, net, session, dialog, shell, Menu, nativeTheme, clipboard } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { Store } = require('./store.cjs');
 const { discoverProfiles } = require('./az.cjs');
 const { McpServer } = require('./mcp.cjs');
+const { PROXY_ENV } = require('./network.cjs');
+
+// Proxies are set per profile in the app; inherited shell variables would otherwise leak into the Azure SDK.
+for (const k of PROXY_ENV) delete process.env[k];
 
 app.setName('Halcyon');
 // Test hooks: a throwaway data dir, mock Azure, and a scripted run (screenshots, smoke tests).
@@ -48,7 +52,12 @@ function registerIpc() {
   handle('state:recent', (id) => { store.pushRecent(id); return store.data.recent; });
 
   handle('profile:add', (p) => store.addProfile(p));
-  handle('profile:update', (id, patch) => store.updateProfile(id, patch));
+  handle('profile:update', async (id, patch) => {
+    const p = store.updateProfile(id, patch);
+    if ('proxy' in patch) { await cloud.proxyChanged(p); cloud.forget(p); }
+    return p;
+  });
+  handle('net:proxyTest', (cfg) => cloud.proxyTest(cfg));
   handle('profile:remove', (id) => { store.removeProfile(id); return store.data.profiles; });
   handle('profile:whoami', (id) => cloud.whoami(profileOf(id)));
   handle('profile:login', async (id) => { await cloud.login(profileOf(id)); cloud.forget(profileOf(id)); return cloud.whoami(profileOf(id)); });
@@ -112,9 +121,10 @@ function registerIpc() {
   handle('shell:open', (url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
   handle('shell:reveal', (p) => shell.showItemInFolder(p));
   handle('clipboard:write', (t) => clipboard.writeText(String(t)));
-  handle('net:myip', async () => {
+  handle('net:myip', async (pid) => {
     if (MOCK) return '203.0.113.7';
-    const r = await fetch('https://api.ipify.org?format=json');
+    const f = pid ? await cloud.fetchFor(profileOf(pid)) : fetch;
+    const r = await f('https://api.ipify.org?format=json');
     return (await r.json()).ip;
   });
 }
@@ -225,7 +235,7 @@ app.whenReady().then(() => {
   let mock = null;
   if (MOCK) mock = require('./mock.cjs');
   store = new Store(app.getPath('userData'), { seedProfiles: () => (MOCK ? mock.MOCK_PROFILES : discoverProfiles()) });
-  cloud = MOCK ? mock.createMockCloud() : require('./cloud.cjs').createCloud();
+  cloud = MOCK ? mock.createMockCloud() : require('./cloud.cjs').createCloud({ systemLookup: (u) => session.defaultSession.resolveProxy(u) });
   if (store.data.settings.theme && store.data.settings.theme !== 'system') nativeTheme.themeSource = store.data.settings.theme;
   protocol.handle('halcyon', (req) => {
     const u = new URL(req.url);
@@ -240,4 +250,4 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
 });
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => { mcp?.stop(); });
+app.on('will-quit', () => { mcp?.stop(); cloud?.stop?.(); });

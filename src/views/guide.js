@@ -120,6 +120,19 @@ const SECTIONS = [
     ],
   },
   {
+    id: 'proxy', icon: 'globe', tint: '#0ea5e9', cmd: 'profiles',
+    title: { th: 'Proxy / No proxy', en: 'Proxy / no proxy' },
+    intro: { th: 'แต่ละ profile เลือกได้ว่าจะต่อ Azure แบบไหน เช่น บัญชีงานผ่าน proxy ของบริษัท บัญชีส่วนตัวต่อตรง ทั้ง Azure CLI, REST API และ Blob ใช้เส้นทางเดียวกันเสมอ', en: 'Each profile chooses how it reaches Azure, e.g. the work account through the company proxy and the personal one direct. The Azure CLI, the REST API and Blob Storage always share the same route.' },
+    items: [
+      { h: { th: 'ตั้งค่า', en: 'Set it' }, p: { th: 'เปิด Profiles & Sign-in (⌘,) แล้วกดปุ่มรูปลูกโลกของ profile นั้น', en: 'Open Profiles & Sign-in (⌘,) and press the globe button of the profile.' }, keys: ['⌘', ','], cmd: 'profiles' },
+      { h: { th: 'macOS settings (ค่าเริ่มต้น)', en: 'macOS settings (default)' }, p: { th: 'ใช้ proxy ตาม System Settings → Network → Proxies รวมถึงไฟล์ PAC และรายการยกเว้นในนั้น ถ้าเครื่องไม่ได้ตั้ง proxy ก็ต่อตรง', en: 'Uses System Settings → Network → Proxies, including PAC files and the bypass list there. With no proxy set on the Mac it connects directly.' } },
+      { h: { th: 'No proxy', en: 'No proxy' }, p: { th: 'ต่อ Azure ตรงเสมอ แม้เครื่องจะตั้ง proxy ไว้ เหมาะกับบัญชีส่วนตัวตอนต่อ VPN บริษัท', en: 'Always connects directly, even when the Mac has a proxy set — handy for a personal account while on the company VPN.' } },
+      { h: { th: 'Custom proxy', en: 'Custom proxy' }, p: { th: 'ใส่ที่อยู่ proxy รองรับ http://, https:// และ socks5:// ถ้า proxy ต้อง login ให้ใส่ user และ password (เก็บในไฟล์ตั้งค่าในเครื่อง)', en: 'Type the proxy address: http://, https:// and socks5:// work. If the proxy asks for a sign-in, fill in the user name and password (kept in the local settings file).' }, code: 'http://proxy.example.com:8080' },
+      { h: { th: 'No proxy for', en: 'No proxy for' }, p: { th: 'host ที่ไม่ต้องผ่าน proxy คั่นด้วย comma ใส่ได้ทั้งชื่อเต็ม, *.domain หรือ .domain (รวม subdomain), IP, ช่วง IP แบบ 10.0.0.0/8 และ host:port', en: 'Hosts that skip the proxy, comma separated: exact names, *.domain or .domain (with subdomains), IPs, ranges like 10.0.0.0/8, and host:port.' }, code: 'localhost, 127.0.0.1, *.local, .corp.example, 10.0.0.0/8' },
+      { h: { th: 'Test Connection', en: 'Test Connection' }, p: { th: 'ลองต่อ management.azure.com และ login.microsoftonline.com ด้วยค่าที่กรอก (ยังไม่ต้องกด Save) แล้วบอกว่าผ่าน proxy ตัวไหนและใช้เวลากี่ ms', en: 'Tries management.azure.com and login.microsoftonline.com with the values on screen (before saving) and shows which proxy was used and how long it took.' } },
+    ],
+  },
+  {
     id: 'mcp', icon: 'brain', tint: '#a855f7', cmd: 'mcp',
     title: { th: 'AI access (MCP)', en: 'AI access (MCP)' },
     intro: { th: 'ให้ Claude Code หรือ AI ตัวอื่นใช้ Azure และ Blob ผ่าน Halcyon ได้ โดยเห็นเฉพาะ profile ที่คุณแชร์ และทำได้เฉพาะสิ่งที่คุณอนุญาต', en: 'Let Claude Code and other AI clients use Azure and Blob Storage through Halcyon — only the profiles you share, only what you allow.' },
@@ -149,7 +162,7 @@ const SECTIONS = [
     id: 'privacy', icon: 'lock', tint: '#64748b',
     title: { th: 'ข้อมูลเก็บที่ไหน', en: 'Where data lives' },
     items: [
-      { h: { th: 'ในเครื่องเท่านั้น', en: 'Only on this Mac' }, p: { th: 'การตั้งค่าอยู่ใน ~/Library/Application Support/Halcyon/halcyon.json (ไม่มีรหัสผ่านหรือ key) ส่วน sign-in อยู่ในโฟลเดอร์ Azure CLI ของแต่ละ profile แอปขอ token อายุสั้นจาก CLI ทุกครั้ง', en: 'Settings live in ~/Library/Application Support/Halcyon/halcyon.json (no passwords or keys). Sign-ins stay in each profile’s Azure CLI folder; Halcyon asks the CLI for short-lived tokens.' } },
+      { h: { th: 'ในเครื่องเท่านั้น', en: 'Only on this Mac' }, p: { th: 'การตั้งค่าอยู่ใน ~/Library/Application Support/Halcyon/halcyon.json (ไม่มี key หรือ token มีแค่รหัสผ่าน proxy ถ้าคุณกรอกไว้) ส่วน sign-in อยู่ในโฟลเดอร์ Azure CLI ของแต่ละ profile แอปขอ token อายุสั้นจาก CLI ทุกครั้ง', en: 'Settings live in ~/Library/Application Support/Halcyon/halcyon.json (no keys or tokens; only a proxy password if you typed one). Sign-ins stay in each profile’s Azure CLI folder; Halcyon asks the CLI for short-lived tokens.' } },
     ],
   },
 ];

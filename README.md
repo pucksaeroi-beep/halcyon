@@ -14,7 +14,7 @@ Browse Blob Storage like Finder, reveal Key Vault secrets, copy AI Foundry keys,
 
 <a href="https://github.com/pucksaeroi-beep/halcyon/releases/latest/download/Halcyon-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download_for_macOS-1a7fe0?style=for-the-badge&logo=apple&logoColor=white" height="44" alt="Download for macOS" /></a>
 
-[Download](#-download) · [Features](#-features) · [AI access (MCP)](#-ai-access-mcp) · [Shortcuts](#%EF%B8%8F-shortcuts) · [Install from source](#-install-from-source) · [Where data lives](#-where-data-lives) · [ภาษาไทย](#-ภาษาไทย)
+[Download](#-download) · [Features](#-features) · [AI access (MCP)](#-ai-access-mcp) · [Proxy](#-proxy--no-proxy) · [Shortcuts](#%EF%B8%8F-shortcuts) · [Install from source](#-install-from-source) · [Where data lives](#-where-data-lives) · [ภาษาไทย](#-ภาษาไทย)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png" />
@@ -79,6 +79,9 @@ Share an Azure profile with Claude Code or any MCP client: <b>read only</b> or <
 <tr><td><img src="docs/screenshots/guide.png" alt="In-app guide" /></td>
 <td><h3>Guide</h3>
 Every feature on one page, in Thai or English, with its shortcut and a <b>Show me</b> button that opens the real screen. Open it from the sidebar or <kbd>⌘?</kbd>.</td></tr>
+<tr><td><img src="docs/screenshots/proxy.png" alt="Proxy settings" /></td>
+<td><h3>Proxy / no proxy, per profile</h3>
+The work account through the company proxy, the personal one direct. Each profile follows the <b>macOS settings</b> (PAC files included), goes <b>direct</b>, or uses a <b>custom</b> HTTP, HTTPS or SOCKS5 proxy with a no-proxy list. <b>Test Connection</b> checks it before you save. See <a href="#-proxy--no-proxy">below</a>.</td></tr>
 <tr><td><img src="docs/screenshots/profiles.png" alt="Profiles" /></td>
 <td><h3>Profiles &amp; cost</h3>
 Add as many sign-ins as you like (work, personal, a customer's tenant). The Overview shows month-to-date cost per day, cost by service and your budget, so a surprise bill doesn't stay a surprise.</td></tr>
@@ -117,6 +120,20 @@ Tools:
 
 Things to ask: *"What in rg-lab costs the most, and can anything be stopped?"* · *"Find 500 errors in App Insights in the last hour."* · *"Upload ~/reports to the docs container."* · *"Download the brand/ folder."*
 
+## 🌐 Proxy / no proxy
+
+Open **Profiles & sign-in** (<kbd>⌘,</kbd>) and press the globe button of a profile:
+
+| Mode | What happens |
+|---|---|
+| **macOS settings** (default) | Follows System Settings → Network → Proxies, including automatic proxy (PAC) files and their bypass list. With no proxy set, connections go direct. |
+| **No proxy** | Always direct, even when the Mac has a proxy set (handy for a personal account on the company VPN). |
+| **Custom proxy** | `http://host:port`, `https://host:port` or `socks5://host:port`, with an optional user name and password. |
+
+**No proxy for** takes a comma-separated list: `localhost`, `*.corp.example` or `.corp.example` (with sub-domains), IPs, ranges like `10.0.0.0/8`, and `host:port`.
+
+The Azure CLI, the REST API and Blob Storage of a profile all go through one local bridge on `127.0.0.1` that applies the rule, so they never disagree. Proxy variables from your shell (`HTTPS_PROXY`, `NO_PROXY`…) are ignored; the setting in the app wins. **Test Connection** opens a TLS connection to `management.azure.com` and `login.microsoftonline.com` with the values on screen and shows which proxy was used.
+
 ## ⌨️ Shortcuts
 
 | Keys | Action |
@@ -152,10 +169,10 @@ npm run install-app  # build and copy Halcyon.app to /Applications
 | What | Where |
 |---|---|
 | Sign-ins and tokens | Each profile's Azure CLI folder, e.g. `~/.azure` or `~/.azure-personal`. Halcyon doesn't copy them. |
-| Settings (profiles, theme, recent items, window size, MCP token and per-profile AI access) | `~/Library/Application Support/Halcyon/halcyon.json` |
+| Settings (profiles and their proxy, theme, recent items, window size, MCP token and per-profile AI access) | `~/Library/Application Support/Halcyon/halcyon.json` |
 | Your files and secrets | Stay in Azure. Downloads go where you choose. |
 
-Halcyon talks only to Azure (`management.azure.com`, your storage, vault and log endpoints) and to `api.ipify.org` when you click **Allow My IP**. Nothing else is sent anywhere.
+Halcyon talks only to Azure (`management.azure.com`, your storage, vault and log endpoints) and to `api.ipify.org` when you click **Allow My IP**, through the proxy you chose. Nothing else is sent anywhere.
 
 ## 🧱 Project structure
 
@@ -168,14 +185,16 @@ electron/
   blob.cjs      Blob Storage explorer (@azure/storage-blob): list, upload, download, delete, SAS, preview
   cloud.cjs     the surface the window uses; mock.cjs offers the same one with fake data
   mcp.cjs       MCP server (Streamable HTTP) and its permission checks
+  proxy.cjs     proxy URLs, no-proxy rules, HTTP CONNECT / SOCKS5 dialing, local bridge (no dependencies)
+  network.cjs   per-profile route: one bridge feeds the Azure CLI, fetch and the Blob SDK
   store.cjs     settings file
 src/
   main.js       state, actions, layout
   views/        sidebar, list, overview, detail, blobs, panels (service tabs), guide
-  dialogs/      profiles, ⌘K palette, AI access (MCP)
+  dialogs/      profiles, network (proxy), ⌘K palette, AI access (MCP)
   ui/           DOM helpers, overlays, tables, JSON tree, charts, icons
   lib/catalog.js  friendly names, categories, highlights and tabs per resource type
-test/           node --test (ARM helpers, cost parsing, uploads, store, MCP permissions + HTTP round trips, mock round-trip)
+test/           node --test (ARM helpers, cost parsing, uploads, store, MCP permissions + HTTP round trips, proxies through local HTTP/SOCKS5 test proxies, mock round-trip)
 ```
 
 Screenshots are taken from the built-in demo data (`HALCYON_MOCK=1`); every name, key and number in them is made up.
@@ -199,6 +218,7 @@ Screenshots are taken from the built-in demo data (`HALCYON_MOCK=1`); every name
 - **Log Analytics / App Insights:** รัน KQL ด้วย ⌘↩
 - **Network:** ดู subnet, กฎ NSG, route table และ private endpoint เป็นตาราง
 - **หน้า Overview:** ดูค่าใช้จ่ายเดือนนี้รายวัน แยกตามบริการ และเทียบกับ budget
+- **Proxy / No proxy แยกตาม profile:** เปิด Profiles & sign-in (⌘,) แล้วกดปุ่มลูกโลก เลือกได้ว่าจะใช้ proxy ตาม macOS (ค่าเริ่มต้น รองรับไฟล์ PAC), ต่อตรงไม่ผ่าน proxy หรือกำหนด proxy เอง (http, https, socks5 พร้อม user/password) และใส่รายการ host ที่ไม่ต้องผ่าน proxy ได้ เช่น `localhost, *.corp.example, 10.0.0.0/8` กด **Test Connection** เพื่อลองก่อนบันทึก ทั้ง Azure CLI, REST API และ Blob ใช้เส้นทางเดียวกันเสมอ
 - **คู่มือในแอป (⌘?):** อธิบายทุกฟีเจอร์เป็นภาษาไทยและอังกฤษ พร้อมปุ่ม "ดูเลย" ที่พาไปหน้าจอจริง
 
 **AI access (MCP):** เปิดหน้าต่าง AI Access (⇧⌘M) แล้วเปิดสวิตช์ เลือกสิทธิ์ให้แต่ละ profile ได้ 3 แบบ คือ ปิด, อ่านอย่างเดียว หรืออ่านและแก้ไข ถ้าจะให้ AI เห็น key, connection string, ค่า secret หรือสร้างลิงก์แชร์ได้ ต้องติ๊ก **Share secrets** (ค่าเริ่มต้นปิดไว้) ถ้าเปิด **Ask me before every change** แอปจะถามก่อนทุกครั้งที่ AI จะแก้ไขอะไรใน Azure จากนั้นกด **Copy** แล้ววางคำสั่งใน Terminal เพื่อเชื่อมกับ Claude Code AI จะเรียก Azure REST API ได้ทุกตัว รัน KQL ได้ และใช้ Blob ได้ครบ ทั้งดูรายการ อ่าน ดาวน์โหลด อัปโหลด เขียนไฟล์ สร้างโฟลเดอร์ และลบ

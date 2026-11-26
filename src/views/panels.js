@@ -99,7 +99,7 @@ export const PANELS = {
         title: 'Firewall rules', hint: 'Only used when public access is on.',
         load: () => act(ctx, 'pgFirewall'),
         tools: (run) => h('button', { class: 'btn sm', onclick: async () => {
-          const ip = await api.net.myip();
+          const ip = await api.net.myip(ctx.pid);
           if (!(await confirmBox({ title: 'Allow your IP?', message: `Add a firewall rule for ${ip} so this Mac can reach the server.`, ok: 'Add Rule' }))) return;
           try { await act(ctx, 'pgAddMyIp', { ip }); toast('Rule added for ' + ip, 'ok'); run(); } catch (e) { toast(e.message, 'error', 6000); }
         } }, icon('plus'), 'Allow My IP'),

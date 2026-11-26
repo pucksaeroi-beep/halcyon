@@ -68,7 +68,8 @@ class BlobExplorer {
   }
 
   async client(profile, accountId) {
-    const k = `${profile.configDir}|${accountId}`;
+    const opts = this.arm.net ? await this.arm.net.sdkOptions(profile) : {};
+    const k = `${profile.configDir}|${accountId}|${opts.proxyOptions?.port || ''}`;
     if (this.clients.has(k)) return this.clients.get(k);
     const acc = await this.arm.resource(profile, accountId);
     const name = acc.name;
@@ -78,7 +79,7 @@ class BlobExplorer {
       try {
         const keys = await this.arm.action(profile, accountId, 'storageKeys');
         const cred = new StorageSharedKeyCredential(name, keys[0].value);
-        c = { svc: new BlobServiceClient(endpoint, cred), mode: 'key', name, cred };
+        c = { svc: new BlobServiceClient(endpoint, cred, opts), mode: 'key', name, cred };
       } catch { /* no listKeys permission → token below */ }
     }
     if (!c) {
@@ -89,7 +90,7 @@ class BlobExplorer {
           return { token, expiresOnTimestamp: Date.now() + 30 * 60 * 1000 };
         },
       };
-      c = { svc: new BlobServiceClient(endpoint, tokenCred), mode: 'entra', name };
+      c = { svc: new BlobServiceClient(endpoint, tokenCred, opts), mode: 'entra', name };
     }
     this.clients.set(k, c);
     return c;

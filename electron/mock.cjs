@@ -263,6 +263,15 @@ function createMockCloud({ latency = 120 } = {}) {
       return { ...info, kind: 'none' };
     },
     forget() {},
+    async proxyChanged() {},
+    async proxyTest(cfg) {
+      await wait();
+      const mode = cfg?.mode || 'system';
+      const via = mode === 'custom' ? String(cfg.url || '').replace(/\/\/[^@/]*@/, '//') : 'direct';
+      return ['management.azure.com', 'login.microsoftonline.com'].map((host, i) => ({ host, ok: true, via, ms: 84 + i * 37 }));
+    },
+    async fetchFor() { return fetch; },
+    stop() {},
   };
   return self;
 }

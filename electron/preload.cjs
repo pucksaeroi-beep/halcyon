@@ -14,7 +14,7 @@ const CHANNELS = [
   'arm:subscriptions', 'arm:resources', 'arm:groups', 'arm:resource', 'arm:cost', 'arm:action',
   'blob:containers', 'blob:createContainer', 'blob:deleteContainer', 'blob:list', 'blob:upload', 'blob:download', 'blob:mkdir', 'blob:delete', 'blob:sas', 'blob:preview',
   'mcp:state', 'mcp:set', 'mcp:activity',
-  'shell:open', 'shell:reveal', 'clipboard:write', 'net:myip',
+  'shell:open', 'shell:reveal', 'clipboard:write', 'net:myip', 'net:proxyTest',
 ];
 const api = {};
 for (const ch of CHANNELS) {

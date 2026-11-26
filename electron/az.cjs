@@ -36,22 +36,25 @@ function discoverProfiles(home = os.homedir()) {
 }
 
 class AzCli {
-  constructor({ bin = findAz() } = {}) {
+  constructor({ bin = findAz(), net = null } = {}) {
     this.bin = bin;
+    this.net = net;
     this.tokens = new Map(); // `${dir}|${resource}|${tenant}` → { token, exp }
     this.pending = new Map();
   }
 
-  env(profile) {
-    const env = { ...process.env, AZURE_CONFIG_DIR: expandHome(profile.configDir), AZURE_CORE_ONLY_SHOW_ERRORS: '1', AZURE_CORE_NO_COLOR: '1', AZURE_CORE_COLLECT_TELEMETRY: '0' };
+  async env(profile) {
+    const base = this.net ? await this.net.env(profile) : process.env;
+    const env = { ...base, AZURE_CONFIG_DIR: expandHome(profile.configDir), AZURE_CORE_ONLY_SHOW_ERRORS: '1', AZURE_CORE_NO_COLOR: '1', AZURE_CORE_COLLECT_TELEMETRY: '0' };
     env.PATH = ['/opt/homebrew/bin', '/usr/local/bin', env.PATH].filter(Boolean).join(':');
     return env;
   }
 
-  run(profile, args, { timeout = 60000 } = {}) {
-    if (!this.bin) return Promise.reject(new Error('Azure CLI (az) is not installed. Install it with: brew install azure-cli'));
+  async run(profile, args, { timeout = 60000 } = {}) {
+    if (!this.bin) throw new Error('Azure CLI (az) is not installed. Install it with: brew install azure-cli');
+    const env = await this.env(profile);
     return new Promise((resolve, reject) => {
-      execFile(this.bin, [...args, '-o', 'json'], { env: this.env(profile), timeout, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+      execFile(this.bin, [...args, '-o', 'json'], { env, timeout, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
         if (err) {
           const msg = String(stderr || err.message).trim().split('\n').filter((l) => !/^WARNING/.test(l)).join('\n');
           const e = new Error(cleanAzError(msg) || 'az failed');
@@ -79,13 +82,14 @@ class AzCli {
   }
 
   /** Opens the browser sign-in. Resolves when the CLI has finished. */
-  login(profile, { tenant } = {}) {
-    if (!this.bin) return Promise.reject(new Error('Azure CLI (az) is not installed. Install it with: brew install azure-cli'));
+  async login(profile, { tenant } = {}) {
+    if (!this.bin) throw new Error('Azure CLI (az) is not installed. Install it with: brew install azure-cli');
     const args = ['login', '--allow-no-subscriptions', '-o', 'none'];
     if (tenant) args.push('--tenant', tenant);
     fs.mkdirSync(expandHome(profile.configDir), { recursive: true });
+    const env = await this.env(profile);
     return new Promise((resolve, reject) => {
-      const p = spawn(this.bin, args, { env: this.env(profile), stdio: ['ignore', 'pipe', 'pipe'] });
+      const p = spawn(this.bin, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
       let err = '';
       p.stderr.on('data', (d) => { err += d; });
       const timer = setTimeout(() => { p.kill(); reject(new Error('Sign-in timed out after 5 minutes.')); }, 5 * 60 * 1000);

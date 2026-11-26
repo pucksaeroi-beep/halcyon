@@ -3,10 +3,12 @@
 const { AzCli } = require('./az.cjs');
 const { Arm } = require('./arm.cjs');
 const { BlobExplorer } = require('./blob.cjs');
+const { Network } = require('./network.cjs');
 
-function createCloud() {
-  const az = new AzCli();
-  const arm = new Arm(az);
+function createCloud({ systemLookup } = {}) {
+  const net = new Network({ systemLookup });
+  const az = new AzCli({ net });
+  const arm = new Arm(az, { net });
   const blob = new BlobExplorer(arm);
   return {
     mock: false,
@@ -33,6 +35,10 @@ function createCloud() {
     blobSas: (p, acc, c, name, hours) => blob.sas(p, acc, c, name, hours),
     blobPreview: (p, acc, c, name) => blob.preview(p, acc, c, name),
     forget: (p) => { az.forget(p); blob.clients.clear(); },
+    proxyChanged: async (p) => { await net.reset(p); blob.clients.clear(); },
+    proxyTest: (cfg) => net.test(cfg),
+    fetchFor: (p) => net.fetch(p),
+    stop: () => net.stopAll(),
   };
 }
 

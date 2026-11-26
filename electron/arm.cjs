@@ -84,8 +84,9 @@ function kqlTable(res) {
 }
 
 class Arm {
-  constructor(az) {
+  constructor(az, { net = null } = {}) {
     this.az = az;
+    this.net = net;
     this.versions = new Map(); // `${sub}|${ns}` → provider resourceTypes
     this.tenants = new Map(); // subscriptionId → tenantId
   }
@@ -94,6 +95,7 @@ class Arm {
     const t = tenant || (sub && this.tenants.get(sub)) || undefined;
     const token = await this.az.token(profile, resource || 'https://management.azure.com/', t);
     const full = url.startsWith('http') ? url : ARM + url;
+    const fetch = this.net ? await this.net.fetch(profile) : globalThis.fetch;
     for (let attempt = 0; ; attempt++) {
       let r;
       try {
