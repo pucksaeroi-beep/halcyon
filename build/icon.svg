@@ -13,7 +13,7 @@
       <stop offset="0" stop-color="#ffffff" stop-opacity=".35"/>
       <stop offset="1" stop-color="#ffffff" stop-opacity=".08"/>
     </linearGradient>
-    <clipPath id="sq"><path d="M512 100c300 0 412 30 412 412s-112 412-412 412S100 894 100 512 212 100 512 100z"/></clipPath>
+    <clipPath id="sq"><path d="M512 100c218 0 312 0 362 50s50 144 50 362 0 312-50 362-144 50-362 50-312 0-362-50-50-144-50-362 0-312 50-362 144-50 362-50z"/></clipPath>
     <filter id="sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#06224f" flood-opacity=".35"/></filter>
   </defs>
   <g clip-path="url(#sq)">
