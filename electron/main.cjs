@@ -5,6 +5,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { Store } = require('./store.cjs');
 const { discoverProfiles } = require('./az.cjs');
+const { McpServer } = require('./mcp.cjs');
 
 app.setName('Halcyon');
 // Test hooks: a throwaway data dir, mock Azure, and a scripted run (screenshots, smoke tests).
@@ -18,6 +19,8 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'halcyon', privileges: { standar
 let store;
 let cloud;
 let win = null;
+let mcp = null;
+const activity = []; // recent MCP calls, newest last
 
 const profileOf = (pid) => store.profile(pid);
 const notify = (ch, ...a) => win?.webContents.send(ch, ...a);
@@ -82,6 +85,30 @@ function registerIpc() {
   handle('blob:sas', (pid, acc, c, name, hours) => cloud.blobSas(profileOf(pid), acc, c, name, hours));
   handle('blob:preview', (pid, acc, c, name) => cloud.blobPreview(profileOf(pid), acc, c, name));
 
+  handle('mcp:state', () => mcpState());
+  handle('mcp:activity', () => activity);
+  handle('mcp:set', async (patch = {}) => {
+    const m = store.data.mcp;
+    let restart = false;
+    if ('enabled' in patch) { m.enabled = !!patch.enabled; restart = true; }
+    if ('port' in patch) { const port = Math.max(1024, Math.min(65535, +patch.port || 7433)); if (port !== m.port) { m.port = port; restart = true; } }
+    if ('requireToken' in patch) m.requireToken = !!patch.requireToken;
+    if (patch.regenerateToken) m.token = require('crypto').randomBytes(24).toString('base64url');
+    if (patch.policy) {
+      const { id, value } = patch.policy;
+      profileOf(id);
+      const cur = m.policies[id] || {};
+      const next = { ...cur };
+      if ('access' in value) next.access = ['off', 'read', 'write'].includes(value.access) ? value.access : 'off';
+      if ('secrets' in value) next.secrets = !!value.secrets;
+      if ('confirmWrites' in value) next.confirmWrites = !!value.confirmWrites;
+      m.policies[id] = next;
+    }
+    store.save();
+    if (restart) await startMcp();
+    return mcpState();
+  });
+
   handle('shell:open', (url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
   handle('shell:reveal', (p) => shell.showItemInFolder(p));
   handle('clipboard:write', (t) => clipboard.writeText(String(t)));
@@ -90,6 +117,33 @@ function registerIpc() {
     const r = await fetch('https://api.ipify.org?format=json');
     return (await r.json()).ip;
   });
+}
+
+// ---------------- MCP (AI access) ----------------
+function mcpState() {
+  const m = store.data.mcp;
+  return { ...m, running: !!mcp?.running, url: `http://127.0.0.1:${m.port}/mcp` };
+}
+async function startMcp() {
+  if (mcp?.running) await mcp.stop();
+  mcp = new McpServer({
+    config: () => ({ mcp: store.data.mcp, profiles: store.data.profiles }),
+    cloud,
+    downloads: () => app.getPath('downloads'),
+    activity: (e) => { activity.push(e); if (activity.length > 200) activity.shift(); notify('mcp:activity', e); },
+    confirm: async ({ profile, title, detail, danger }) => {
+      if (process.env.HALCYON_MCP_AUTO_CONFIRM === '1') return true; // test hook
+      const opts = { type: danger ? 'warning' : 'question', buttons: ['Deny', 'Allow'], defaultId: 0, cancelId: 0, title: 'AI access', message: `An AI client wants to change Azure (${profile}): ${title}`, detail: String(detail || '').slice(0, 2500) };
+      const r = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts);
+      return r.response === 1;
+    },
+  });
+  if (store.data.mcp.enabled) {
+    try { await mcp.start(); } catch (e) {
+      store.data.mcp.enabled = false; store.save();
+      notify('mcp:error', e.code === 'EADDRINUSE' ? `Port ${store.data.mcp.port} is in use. Pick another port.` : e.message);
+    }
+  }
 }
 
 // ---------------- window ----------------
@@ -143,6 +197,7 @@ function buildMenu() {
     { label: 'Halcyon', submenu: [
       { role: 'about' }, { type: 'separator' },
       { label: 'Profiles & Sign-in…', accelerator: 'Cmd+,', click: () => send('profiles') },
+      { label: 'AI Access (MCP)…', accelerator: 'Cmd+Shift+M', click: () => send('mcp') },
       { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'File', submenu: [
       { label: 'Upload…', accelerator: 'Cmd+U', click: () => send('upload') },
@@ -161,7 +216,7 @@ function buildMenu() {
       { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' },
       { label: 'Developer Tools', accelerator: 'Alt+Cmd+I', click: () => win?.webContents.toggleDevTools() }] },
     { role: 'windowMenu' },
-    { role: 'help', submenu: [{ label: 'Halcyon on GitHub', click: () => shell.openExternal('https://github.com/pucksaeroi-beep/halcyon') }] },
+    { role: 'help', submenu: [{ label: 'Halcyon Guide', accelerator: 'Cmd+?', click: () => send('guide') }, { type: 'separator' }, { label: 'Halcyon on GitHub', click: () => shell.openExternal('https://github.com/pucksaeroi-beep/halcyon') }] },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(t));
 }
@@ -181,6 +236,8 @@ app.whenReady().then(() => {
   registerIpc();
   buildMenu();
   createWindow();
+  startMcp();
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
 });
 app.on('window-all-closed', () => app.quit());
+app.on('will-quit', () => { mcp?.stop(); });

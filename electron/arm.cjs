@@ -3,6 +3,9 @@
 // Plain fetch with CLI tokens: no Azure SDK for ARM, so each call is one readable HTTP request.
 
 const ARM = 'https://management.azure.com';
+// The Portal dashboards API answers 502 to a bare one-word User-Agent such as Node's default "node".
+const UA = `Halcyon/${require('../package.json').version} (macOS)`;
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 const subOf = (id) => (/\/subscriptions\/([^/]+)/i.exec(id) || [])[1];
 const groupOf = (id) => (/\/resourceGroups\/([^/]+)/i.exec(id) || [])[1];
@@ -92,12 +95,19 @@ class Arm {
     const token = await this.az.token(profile, resource || 'https://management.azure.com/', t);
     const full = url.startsWith('http') ? url : ARM + url;
     for (let attempt = 0; ; attempt++) {
-      const r = await fetch(full, {
-        method,
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: body ? JSON.stringify(body) : undefined,
-      });
-      if (r.status === 429 && attempt < 3) { await new Promise((ok) => setTimeout(ok, 1500 * (attempt + 1))); continue; }
+      let r;
+      try {
+        r = await fetch(full, {
+          method,
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'user-agent': UA },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+      } catch (e) {
+        // "fetch failed" = DNS/TLS/socket hiccup; safe to retry reads.
+        if (method === 'GET' && attempt < 2) { await sleep(800 * (attempt + 1)); continue; }
+        throw e;
+      }
+      if (r.status === 429 && attempt < 3) { await sleep(1500 * (attempt + 1)); continue; }
       const text = await r.text();
       let data = null;
       try { data = text ? JSON.parse(text) : null; } catch { data = text; }
@@ -197,12 +207,47 @@ class Arm {
     return out;
   }
 
+  /**
+   * One raw Azure REST call (the MCP azure_api tool). `url` is an ARM path ("/subscriptions/…") or a full https URL
+   * on a known Azure API host. Without ?api-version, ARM paths get the newest stable version for that resource type.
+   */
+  async rest(profile, method, url, body) {
+    const u = new URL(url, ARM);
+    const aud = audienceFor(u.hostname);
+    if (!aud) throw new Error(`Halcyon only calls Azure API hosts (management.azure.com, *.vault.azure.net, api.loganalytics.io, api.applicationinsights.io), not ${u.hostname}.`);
+    if (aud === ARM + '/' && !u.searchParams.has('api-version')) {
+      const sub = subOf(u.pathname);
+      const type = typeOfId(u.pathname.replace(/\/$/, ''));
+      let v = '2022-12-01';
+      if (sub && type && !/^Microsoft\.Resources\//i.test(type)) {
+        // ".../storageAccounts/x/listKeys" → try "storageAccounts/listKeys", then "storageAccounts"
+        v = null;
+        for (let t = type; t.split('/').length >= 2 && !v; t = t.split('/').slice(0, -1).join('/')) v = await this.apiVersion(profile, sub, t).catch(() => null);
+        if (!v) throw new Error(`Could not pick an api-version for ${type}. Add ?api-version=… to the path.`);
+      } else if (/\/resourceGroups\/[^/]+\/?$|\/resourcegroups\/?$/i.test(u.pathname)) v = '2021-04-01';
+      else if (/\/resources\/?$/i.test(u.pathname)) v = '2021-04-01';
+      u.searchParams.set('api-version', v);
+    }
+    const sub = subOf(u.pathname);
+    return this.req(profile, method, u.toString(), { body, sub, resource: aud });
+  }
+
   // -------- per-service actions (allowlisted) --------
   async action(profile, id, action, args = {}) {
     const fn = ACTIONS[action];
     if (!fn) throw new Error(`Unknown action ${action}`);
     return fn.call(this, profile, id, args);
   }
+}
+
+/** Token audience for an Azure API host, or null for hosts Halcyon won't call. */
+function audienceFor(host) {
+  host = String(host).toLowerCase();
+  if (host === 'management.azure.com') return ARM + '/';
+  if (host.endsWith('.vault.azure.net')) return 'https://vault.azure.net';
+  if (host === 'api.loganalytics.io') return 'https://api.loganalytics.io';
+  if (host === 'api.applicationinsights.io') return 'https://api.applicationinsights.io';
+  return null;
 }
 
 const vaultUriOf = async (self, profile, id) => (await self.resource(profile, id)).properties.vaultUri.replace(/\/$/, '');
@@ -321,4 +366,4 @@ const ACTIONS = {
   // Generic children shown as tables (subnets, NSG rules, routes…) come from the resource body itself.
 };
 
-module.exports = { Arm, ACTIONS, friendlyCostError, pickApiVersion, typeOfId, splitType, subOf, groupOf, normResource, summarizeCost, costRows, kqlTable };
+module.exports = { Arm, ACTIONS, audienceFor, friendlyCostError, pickApiVersion, typeOfId, splitType, subOf, groupOf, normResource, summarizeCost, costRows, kqlTable };

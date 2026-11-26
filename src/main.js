@@ -7,6 +7,8 @@ import { renderOverview } from './views/overview.js';
 import { renderDetail } from './views/detail.js';
 import { openProfiles } from './dialogs/profiles.js';
 import { openPalette } from './dialogs/palette.js';
+import { openMcp } from './dialogs/mcp.js';
+import { renderGuide, openGuide } from './views/guide.js';
 import { catOf, portalUrl } from './lib/catalog.js';
 
 const api = window.halcyon;
@@ -23,7 +25,7 @@ export const S = {
   groups: [],
   loading: false,
   error: null,
-  nav: 'overview', // overview | all | cat:<key> | rg:<name>
+  nav: 'overview', // overview | all | guide | cat:<key> | rg:<name>
   selected: null, // resource id
   filter: '',
   sidebar: true,
@@ -61,7 +63,7 @@ export const actions = {
   },
   nav(n) {
     S.nav = n;
-    if (n === 'overview') S.selected = null;
+    if (n === 'overview' || n === 'guide') S.selected = null;
     else if (S.selected && !visibleResources().some((r) => r.id === S.selected)) S.selected = null;
     render();
   },
@@ -146,9 +148,14 @@ function layout() {
 }
 
 let lastDetailKey = null;
-export function render() {
+export function render(force = false) {
   renderSidebar(el.side, S, actions);
   const key = `${S.nav}|${S.selected}|${S.subId}|${S.profileId}|${S.version || 0}`;
+  if (S.nav === 'guide') {
+    if (force || key !== lastDetailKey || !el.main.querySelector('.guide')) clear(el.main).append(renderGuide(actions));
+    lastDetailKey = key;
+    return;
+  }
   const signedOut = profile() && S.who[S.profileId] && !S.who[S.profileId].signedIn;
   if (!profile() || signedOut || (S.error && !S.resources.length)) {
     lastDetailKey = null;
@@ -198,7 +205,8 @@ function renderEmpty(signedOut) {
 }
 
 // ---------------- menu & keys ----------------
-api.on.menu((cmd, arg) => {
+api.on.menu((cmd, arg) => command(cmd, arg));
+function command(cmd, arg) {
   closeMenus();
   if (cmd === 'profiles') openProfiles();
   else if (cmd === 'find') openPalette(S, actions);
@@ -210,7 +218,10 @@ api.on.menu((cmd, arg) => {
   else if (cmd === 'close') { if (document.querySelector('.modal-back')) return; if (S.selected) actions.close(); }
   else if (cmd === 'upload') document.dispatchEvent(new CustomEvent('halcyon:upload'));
   else if (cmd === 'mkdir') document.dispatchEvent(new CustomEvent('halcyon:mkdir'));
-});
+  else if (cmd === 'mcp') openMcp();
+  else if (cmd === 'guide') openGuide();
+}
+api.on.mcpError((msg) => toast(msg, 'error', 7000));
 
 // Don't let a file dropped outside a drop zone navigate the window away.
 window.addEventListener('dragover', (e) => e.preventDefault());
@@ -228,5 +239,5 @@ async function boot() {
   document.body.classList.add('ready');
   await loadProfile();
 }
-window.__halcyon = { S, actions, render };
+window.__halcyon = { S, actions, render, command };
 boot();

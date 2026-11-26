@@ -1,0 +1,198 @@
+// The in-app guide: every feature, in Thai and English, with buttons that jump to the real screen.
+import { h, icon, clear } from '../ui/h.js';
+
+const api = window.halcyon;
+let lang = 'th';
+try { lang = localStorage.getItem('halcyon.guideLang') || 'th'; } catch { /* storage off */ }
+let pendingSection = null;
+
+const t = (x) => (typeof x === 'string' ? x : x?.[lang] ?? x?.en ?? '');
+const K = (...keys) => keys.map((k) => h('kbd', {}, k));
+
+/** Sections. `go` is a sidebar nav key (or a menu command) shown as a "Show me" button. */
+const SECTIONS = [
+  {
+    id: 'start', icon: 'sparkles', tint: '#2f7cf6',
+    title: { th: 'เริ่มต้นใช้งาน', en: 'Getting started' },
+    intro: { th: 'Halcyon ใช้การ sign-in ของ Azure CLI จึงไม่เห็นรหัสผ่านของคุณ และไม่ส่งข้อมูลไปที่ไหนนอกจาก Azure', en: 'Halcyon signs in through the Azure CLI, so it never sees your password and talks to nothing but Azure.' },
+    items: [
+      { h: { th: 'ติดตั้ง Azure CLI', en: 'Install the Azure CLI' }, p: { th: 'ถ้ายังไม่มี ให้รัน brew install azure-cli แล้วเปิด Halcyon ใหม่', en: 'If it is missing, run brew install azure-cli and reopen Halcyon.' }, code: 'brew install azure-cli' },
+      { h: { th: 'Profile = บัญชี Azure หนึ่งบัญชี', en: 'A profile is one Azure sign-in' }, p: { th: 'แต่ละ profile มีโฟลเดอร์ Azure CLI ของตัวเอง (AZURE_CONFIG_DIR) บัญชีงานกับบัญชีส่วนตัวจึงไม่ปนกัน เพิ่มหรือลบ profile ได้ที่ Profiles & Sign-in', en: 'Each profile has its own Azure CLI folder (AZURE_CONFIG_DIR), so work and personal accounts never mix. Add or remove profiles in Profiles & Sign-in.' }, keys: ['⌘', ','], cmd: 'profiles' },
+      { h: { th: 'Sign in', en: 'Sign in' }, p: { th: 'กด Sign in with Browser เบราว์เซอร์จะเปิดหน้า login ของ Microsoft เสร็จแล้วกลับมาที่แอปได้เลย', en: 'Press Sign in with Browser. Your browser opens the Microsoft sign-in page; come back to the app when it is done.' } },
+      { h: { th: 'สลับ profile และ subscription', en: 'Switch profile and subscription' }, p: { th: 'คลิกชื่อ profile ที่มุมซ้ายบนเพื่อสลับบัญชี และคลิกแถบ subscription ใต้ชื่อเพื่อเลือก subscription แอปจำค่าที่เลือกไว้ให้', en: 'Click the profile name at the top left to switch accounts, and the subscription bar under it to pick a subscription. Halcyon remembers your choice.' } },
+    ],
+  },
+  {
+    id: 'overview', icon: 'home', tint: '#2f7cf6', go: 'overview',
+    title: { th: 'หน้า Overview', en: 'Overview' },
+    items: [
+      { h: { th: 'ค่าใช้จ่ายเดือนนี้', en: 'Cost this month' }, p: { th: 'ยอดรวมและกราฟรายวัน ข้อมูลจาก Azure อาจช้าได้ถึง 24 ชม. บัญชี Free Trial ใช้ Cost API ไม่ได้ แอปจึงแสดงยอดจาก budget แทน', en: 'Total and a daily chart; Azure data can lag up to 24 hours. Free Trial accounts cannot use the Cost API, so Halcyon shows the budget’s spend instead.' } },
+      { h: { th: 'Budget', en: 'Budget' }, p: { th: 'แถบแสดงว่าใช้ไปกี่ % ของ budget ถ้ายังไม่มี ให้สร้างใน Azure Portal → Cost Management → Budgets เพื่อรับอีเมลเตือน', en: 'A meter of how much of your budget is used. Create one in Azure Portal → Cost Management → Budgets to get warning emails.' } },
+      { h: { th: 'Services, Recently opened, Resource groups', en: 'Services, recently opened, resource groups' }, p: { th: 'คลิกการ์ดเพื่อไปที่กลุ่มบริการนั้น หรือเปิด resource ที่เพิ่งดูล่าสุด', en: 'Click a tile to jump to that service, or reopen something you looked at recently.' } },
+    ],
+  },
+  {
+    id: 'find', icon: 'search', tint: '#64748b',
+    title: { th: 'ค้นหาและดู resource', en: 'Finding and opening resources' },
+    items: [
+      { h: { th: 'Sidebar', en: 'Sidebar' }, p: { th: 'All resources, กลุ่มบริการ (AI, Storage, Databases…) และ resource group ตัวเลขด้านขวาคือจำนวน resource', en: 'All resources, service groups (AI, Storage, Databases…) and resource groups, with counts.' }, keys: ['⌘', 'B'] },
+      { h: { th: 'ค้นหาทุกอย่าง', en: 'Find anything' }, p: { th: 'พิมพ์ชื่อ resource, type หรือ resource group แล้วกด Enter', en: 'Type part of a name, type or resource group and press Enter.' }, keys: ['⌘', 'K'], cmd: 'find' },
+      { h: { th: 'กรองรายการ', en: 'Filter the list' }, p: { th: 'กรองตามชื่อ, type, region, SKU หรือ tag', en: 'Filter by name, type, region, SKU or tag.' }, keys: ['⌘', 'F'] },
+      { h: { th: 'หน้ารายละเอียด', en: 'Detail panel' }, p: { th: 'แท็บ Overview แสดงข้อมูลสำคัญ, properties, tags และ resource ID ส่วนแท็บ JSON แสดงข้อมูลเต็มจาก Azure และมีแท็บเฉพาะของแต่ละบริการ (ดูหัวข้อถัดไป) ปุ่ม Portal เปิดหน้าเดียวกันใน Azure Portal', en: 'The Overview tab shows essentials, properties, tags and the resource ID; JSON shows the full resource; each service adds its own tabs (below). Portal opens the same page in the Azure Portal.' }, keys: ['⇧', '⌘', 'O'] },
+    ],
+  },
+  {
+    id: 'blob', icon: 'bucket', tint: '#0ea5e9', go: 'cat:storage',
+    title: { th: 'Blob Storage', en: 'Blob Storage' },
+    intro: { th: 'เปิด storage account แล้วไปที่แท็บ Containers', en: 'Open a storage account and go to the Containers tab.' },
+    items: [
+      { h: { th: 'Container', en: 'Containers' }, p: { th: 'รายการ container ทางซ้าย กด + เพื่อสร้าง (ตัวพิมพ์เล็ก ตัวเลข และ - เท่านั้น) คลิกขวาเพื่อลบ', en: 'Containers are listed on the left. Press + to create one (lowercase letters, digits and dashes). Right-click to delete.' } },
+      { h: { th: 'เปิดโฟลเดอร์', en: 'Browse folders' }, p: { th: 'ดับเบิลคลิกโฟลเดอร์เพื่อเข้าไป กด ⌫ หรือใช้ breadcrumb ด้านบนเพื่อย้อนกลับ Blob ไม่มีโฟลเดอร์จริง ชื่อที่มี / จะแสดงเป็นโฟลเดอร์', en: 'Double-click a folder to open it; press ⌫ or use the breadcrumb to go back. Blob Storage has no real folders: names with / show as folders.' } },
+      { h: { th: 'อัปโหลด', en: 'Upload' }, p: { th: 'กด Upload หรือ ⌘U แล้วเลือกไฟล์หรือโฟลเดอร์ หรือลากไฟล์จาก Finder มาวางในรายการ ถ้าวางบนแถวโฟลเดอร์ ไฟล์จะเข้าโฟลเดอร์นั้น', en: 'Press Upload (⌘U) and pick files or folders, or drag them from Finder into the list. Drop onto a folder row to upload into that folder.' }, keys: ['⌘', 'U'] },
+      { h: { th: 'สร้างโฟลเดอร์', en: 'New folder' }, p: { th: 'กด New Folder แอปจะเขียนไฟล์ .keep ที่ซ่อนไว้ในโฟลเดอร์ เพื่อไม่ให้โฟลเดอร์ว่างหายไป', en: 'Press New Folder. Halcyon writes a hidden .keep file so the empty folder stays.' }, keys: ['⇧', '⌘', 'N'] },
+      { h: { th: 'ดาวน์โหลด', en: 'Download' }, p: { th: 'เลือกไฟล์แล้วกด Download ถ้าไม่ได้เลือกอะไร ปุ่มจะเป็น Download Folder ซึ่งดาวน์โหลดทั้งโฟลเดอร์ที่เปิดอยู่ (หรือทั้ง container) พร้อมโฟลเดอร์ย่อย คลิกขวาที่โฟลเดอร์ → Download Folder ก็ได้', en: 'Select files and press Download. With nothing selected the button becomes Download Folder: the open folder (or whole container) with its subfolders. Or right-click a folder → Download Folder.' } },
+      { h: { th: 'Preview', en: 'Preview' }, p: { th: 'คลิกไฟล์เพื่อดูรูปหรือข้อความ (สูงสุด 512 KB) พร้อมขนาด ประเภท tier และ MD5', en: 'Click a file to preview images and text (up to 512 KB), with size, type, tier and MD5.' } },
+      { h: { th: 'Share Link', en: 'Share link' }, p: { th: 'สร้างลิงก์แบบอ่านอย่างเดียว (SAS) เลือกอายุได้ 1 ชม., 1 วัน หรือ 7 วัน ใครมีลิงก์ก็เปิดได้ จึงควรตั้งอายุให้สั้น', en: 'A read-only SAS link that expires after 1 hour, 1 day or 7 days. Anyone with it can open the file, so keep it short.' } },
+      { h: { th: 'ลบ', en: 'Delete' }, p: { th: 'เลือกแล้วกด Delete (หรือ ⌘⌫) ถ้าเลือกโฟลเดอร์ ทุกอย่างในโฟลเดอร์จะถูกลบ', en: 'Select and press Delete (⌘⌫). Deleting a folder deletes everything in it.' } },
+      { h: { th: 'Access keys', en: 'Access keys' }, p: { th: 'แท็บ Access keys แสดง key ของ account ซึ่งมีสิทธิ์เต็ม ค่าจะถูกซ่อนไว้จนกว่าจะกดดู', en: 'The Access keys tab shows the account keys (full access), hidden until you reveal them.' } },
+    ],
+  },
+  {
+    id: 'keyvault', icon: 'key', tint: '#d97706', go: 'cat:security',
+    title: { th: 'Key Vault', en: 'Key Vault' },
+    items: [
+      { h: { th: 'Secrets', en: 'Secrets' }, p: { th: 'รายชื่อ secret พร้อมวันที่และวันหมดอายุ ค่าจริงจะดึงมาเมื่อกดดูหรือกด copy เท่านั้น กด New Secret เพื่อเพิ่มหรือสร้างเวอร์ชันใหม่ (เวอร์ชันเก่ายังอยู่)', en: 'Secret names with dates and expiry. Values are fetched only when you reveal or copy them. New Secret adds one or a new version (old versions stay).' } },
+      { h: { th: 'Keys & certificates', en: 'Keys & certificates' }, p: { th: 'รายการ key และ certificate พร้อมวันหมดอายุ', en: 'Keys and certificates with their expiry.' } },
+      { h: { th: 'ถ้าขึ้นว่าไม่มีสิทธิ์', en: 'If access is denied' }, p: { th: 'บัญชีต้องมี role Key Vault Secrets User (RBAC) หรือ access policy ใน vault นั้น', en: 'Your account needs the Key Vault Secrets User role (RBAC) or an access policy on that vault.' } },
+    ],
+  },
+  {
+    id: 'postgres', icon: 'database', tint: '#2563eb', go: 'cat:data',
+    title: { th: 'PostgreSQL Flexible Server', en: 'PostgreSQL flexible server' },
+    items: [
+      { h: { th: 'Connect', en: 'Connect' }, p: { th: 'host, ผู้ใช้ admin และคำสั่ง psql พร้อมปุ่ม copy', en: 'Host, admin user and a ready psql command to copy.' } },
+      { h: { th: 'Databases และ Firewall', en: 'Databases and firewall' }, p: { th: 'ดูรายการ database และ firewall rule กด Add My IP เพื่อให้ Mac เครื่องนี้ต่อเข้า server ได้', en: 'See databases and firewall rules. Add My IP lets this Mac reach the server.' } },
+      { h: { th: 'Start / Stop เพื่อประหยัด', en: 'Start / stop to save money' }, p: { th: 'ปุ่ม Stop ที่หัวหน้าหยุดค่า compute (ค่า storage ยังคิดอยู่) Azure จะเปิด server ให้เองหลัง 7 วัน', en: 'The Stop button in the header pauses compute billing (storage is still billed). Azure starts it again after 7 days.' } },
+    ],
+  },
+  {
+    id: 'ai', icon: 'sparkles', tint: '#8b5cf6', go: 'cat:ai',
+    title: { th: 'AI Foundry / Azure OpenAI', en: 'AI Foundry / Azure OpenAI' },
+    items: [
+      { h: { th: 'Model deployments', en: 'Model deployments' }, p: { th: 'ชื่อ deployment, โมเดล, เวอร์ชัน, SKU และ capacity คลิกชื่อเพื่อ copy ใช้ชื่อ deployment เป็น "model" ตอนเรียก API', en: 'Deployment, model, version, SKU and capacity. Click a name to copy it; use it as the "model" in API calls.' } },
+      { h: { th: 'Projects', en: 'Projects' }, p: { th: 'Foundry project และ endpoint ของแต่ละ project', en: 'Foundry projects and their endpoints.' } },
+      { h: { th: 'Keys & endpoint', en: 'Keys & endpoint' }, p: { th: 'endpoint และ key 1/2 ส่ง key ใน header "api-key"', en: 'Endpoint and keys 1/2. Send the key in the "api-key" header.' } },
+    ],
+  },
+  {
+    id: 'redis', icon: 'zap', tint: '#e5484d', go: 'cat:data',
+    title: { th: 'Redis', en: 'Redis' },
+    items: [{ h: { th: 'Databases & keys', en: 'Databases & keys' }, p: { th: 'host, port, clustering, eviction policy และ access key พร้อม connection string แบบ rediss://', en: 'Host, port, clustering, eviction policy and access keys, with a rediss:// connection string.' } }],
+  },
+  {
+    id: 'messaging', icon: 'message', tint: '#10b981', go: 'cat:integration',
+    title: { th: 'Service Bus และ Communication Services', en: 'Service Bus and Communication Services' },
+    items: [
+      { h: { th: 'Queues & topics', en: 'Queues & topics' }, p: { th: 'จำนวนข้อความ active และ dead-letter, ขนาด และสถานะของแต่ละ queue / topic', en: 'Active and dead-letter counts, size and status for each queue and topic.' } },
+      { h: { th: 'Connection string', en: 'Connection string' }, p: { th: 'RootManageSharedAccessKey ซึ่งมีสิทธิ์เต็ม สำหรับแอปจริงควรสร้าง policy ที่สิทธิ์แคบกว่า', en: 'RootManageSharedAccessKey (full control). Create narrower policies for apps.' } },
+      { h: { th: 'Communication Services / Email', en: 'Communication Services / Email' }, p: { th: 'key และ connection string สำหรับส่งอีเมลหรือ SMS', en: 'Keys and connection strings for sending email or SMS.' } },
+    ],
+  },
+  {
+    id: 'acr', icon: 'container', tint: '#6366f1', go: 'cat:compute',
+    title: { th: 'Container Registry', en: 'Container Registry' },
+    items: [{ h: { th: 'Repositories และ tags', en: 'Repositories and tags' }, p: { th: 'คลิก repository เพื่อดู tag เรียงจากใหม่ไปเก่า พร้อม digest', en: 'Click a repository to see its tags, newest first, with digests.' } }],
+  },
+  {
+    id: 'monitor', icon: 'activity', tint: '#ec4899', go: 'cat:monitor',
+    title: { th: 'Monitoring', en: 'Monitoring' },
+    items: [
+      { h: { th: 'Logs (KQL)', en: 'Logs (KQL)' }, p: { th: 'Log Analytics workspace และ Application Insights มีแท็บ Logs สำหรับรัน KQL เลือกช่วงเวลาได้ ผลแสดงเป็นตาราง', en: 'Log Analytics workspaces and Application Insights have a Logs tab: run KQL over a time range and see a table.' }, code: 'AzureActivity | take 20' },
+      { h: { th: 'Alerts, action groups, dashboards', en: 'Alerts, action groups, dashboards' }, p: { th: 'ดู rule, เงื่อนไข และผู้รับแจ้งเตือนได้จากแท็บ Overview และ JSON', en: 'See rules, conditions and receivers in the Overview and JSON tabs.' } },
+    ],
+  },
+  {
+    id: 'network', icon: 'network', tint: '#14b8a6', go: 'cat:network',
+    title: { th: 'Networking และ Identity', en: 'Networking and identity' },
+    items: [
+      { h: { th: 'ตาราง', en: 'Tables' }, p: { th: 'VNet แสดง subnet, NSG แสดง security rule เรียงตาม priority, Route table แสดง route, Private endpoint แสดง resource ปลายทางและ IP', en: 'VNets list subnets, NSGs list security rules by priority, route tables list routes, private endpoints show their target and IPs.' } },
+      { h: { th: 'Managed identity', en: 'Managed identity' }, p: { th: 'client ID, principal ID และ tenant ID พร้อมปุ่ม copy สำหรับใช้ตั้งค่า RBAC', en: 'Client, principal and tenant IDs with copy buttons, for RBAC assignments.' } },
+    ],
+  },
+  {
+    id: 'mcp', icon: 'brain', tint: '#a855f7', cmd: 'mcp',
+    title: { th: 'AI access (MCP)', en: 'AI access (MCP)' },
+    intro: { th: 'ให้ Claude Code หรือ AI ตัวอื่นใช้ Azure และ Blob ผ่าน Halcyon ได้ โดยเห็นเฉพาะ profile ที่คุณแชร์ และทำได้เฉพาะสิ่งที่คุณอนุญาต', en: 'Let Claude Code and other AI clients use Azure and Blob Storage through Halcyon — only the profiles you share, only what you allow.' },
+    items: [
+      { h: { th: '1. เปิด server', en: '1. Turn it on' }, p: { th: 'เปิด AI Access (⇧⌘M) แล้วเปิดสวิตช์ server จะรันที่ 127.0.0.1 เท่านั้น และต้องใช้ token', en: 'Open AI Access (⇧⌘M) and flip the switch. The server listens on 127.0.0.1 only and needs a token.' }, keys: ['⇧', '⌘', 'M'] },
+      { h: { th: '2. เลือกสิทธิ์ของแต่ละ profile', en: '2. Choose what each profile allows' }, p: { th: 'Off = ซ่อน, Read only = อ่านอย่างเดียว (GET, KQL, list และดาวน์โหลด blob), Read & write = แก้ไขได้ (PUT/PATCH/DELETE, start/stop, อัปโหลดและลบ blob) ติ๊ก Share secrets ถ้าจะให้ AI เห็น key, connection string, ค่า secret หรือสร้าง SAS link ได้ ค่าเริ่มต้นคือปิด', en: 'Off = hidden; Read only = GET calls, KQL, listing and downloading blobs; Read & write = also PUT/PATCH/DELETE, start/stop, upload and delete blobs. Tick Share secrets to allow keys, connection strings, secret values and SAS links (off by default).' } },
+      { h: { th: '3. ถามก่อนแก้ไข', en: '3. Ask before changes' }, p: { th: 'ถ้าเปิด Ask me before every change ทุกครั้งที่ AI จะเปลี่ยนอะไรใน Azure แอปจะแสดงหน้าต่างให้กด Allow หรือ Deny', en: 'With Ask me before every change on, Halcyon shows a dialog with the call and waits for Allow or Deny.' } },
+      { h: { th: '4. เชื่อม Claude Code', en: '4. Connect Claude Code' }, p: { th: 'กด Copy ในหน้าต่าง AI Access แล้ววางคำสั่งใน Terminal', en: 'Press Copy in the AI Access window and paste the command in a terminal.' }, code: 'claude mcp add --transport http halcyon http://127.0.0.1:7433/mcp --header "Authorization: Bearer <token>"' },
+      { h: { th: 'เครื่องมือที่ AI ใช้ได้', en: 'Tools the AI gets' }, p: { th: 'list_profiles, list_subscriptions, list_resources, get_resource, azure_api (เรียก Azure REST API ได้ทุกตัว แอปเติม api-version ให้), service_action (คำสั่งสำเร็จรูปของแต่ละบริการ), run_kql, blob_list_containers, blob_list, blob_read, blob_download และถ้าให้เขียนได้: blob_write, blob_upload, blob_mkdir, blob_delete, blob_create_container, blob_delete_container ส่วน blob_share_link ต้องเปิด secrets', en: 'list_profiles, list_subscriptions, list_resources, get_resource, azure_api (any Azure REST call; Halcyon fills in api-version), service_action (ready-made service actions), run_kql, blob_list_containers, blob_list, blob_read, blob_download, and with write access blob_write, blob_upload, blob_mkdir, blob_delete, blob_create_container, blob_delete_container. blob_share_link needs secrets.' } },
+      { h: { th: 'ตัวอย่างคำสั่งให้ AI', en: 'Things to ask' }, p: { th: '"สรุป resource ทั้งหมดใน rg-halcyon-lab และบอกว่าตัวไหนเสียเงินมากสุด" · "หา error 500 ใน App Insights ชั่วโมงที่แล้ว" · "อัปโหลดโฟลเดอร์ ~/reports ขึ้น container docs" · "ดาวน์โหลดโฟลเดอร์ brand/ มาไว้ที่ Downloads" · "stop Postgres ตัวทดสอบให้หน่อย"', en: '"Summarise everything in rg-halcyon-lab and what costs most" · "Find 500 errors in App Insights in the last hour" · "Upload ~/reports to the docs container" · "Download the brand/ folder to Downloads" · "Stop the test Postgres server"' } },
+      { h: { th: 'ดูว่า AI ทำอะไรไปบ้าง', en: 'See what the AI did' }, p: { th: 'Recent AI activity ในหน้าต่าง AI Access แสดงทุกคำสั่ง รวมถึงคำสั่งที่ถูกปฏิเสธ', en: 'Recent AI activity in the AI Access window lists every call, including denied ones.' } },
+    ],
+  },
+  {
+    id: 'keys', icon: 'terminal', tint: '#64748b',
+    title: { th: 'คีย์ลัด', en: 'Keyboard shortcuts' },
+    table: [
+      [['⌘', 'K'], { th: 'ค้นหา resource', en: 'Find a resource' }], [['⌘', 'F'], { th: 'กรองรายการ', en: 'Filter the list' }],
+      [['⌘', '1'], { th: 'Overview', en: 'Overview' }], [['⌘', '2'], { th: 'All resources', en: 'All resources' }],
+      [['⌘', 'B'], { th: 'ซ่อน/แสดง sidebar', en: 'Toggle sidebar' }], [['⌘', 'R'], { th: 'Refresh', en: 'Refresh' }],
+      [['⌘', 'U'], { th: 'อัปโหลด', en: 'Upload' }], [['⇧', '⌘', 'N'], { th: 'สร้างโฟลเดอร์', en: 'New folder' }],
+      [['⇧', '⌘', 'O'], { th: 'เปิดใน Azure Portal', en: 'Open in Azure Portal' }], [['⇧', '⌘', 'M'], { th: 'AI access (MCP)', en: 'AI access (MCP)' }],
+      [['⌘', ','], { th: 'Profiles & sign-in', en: 'Profiles & sign-in' }], [['⌘', '?'], { th: 'คู่มือนี้', en: 'This guide' }], [['⌘', 'W'], { th: 'ปิด panel', en: 'Close panel' }],
+    ],
+  },
+  {
+    id: 'privacy', icon: 'lock', tint: '#64748b',
+    title: { th: 'ข้อมูลเก็บที่ไหน', en: 'Where data lives' },
+    items: [
+      { h: { th: 'ในเครื่องเท่านั้น', en: 'Only on this Mac' }, p: { th: 'การตั้งค่าอยู่ใน ~/Library/Application Support/Halcyon/halcyon.json (ไม่มีรหัสผ่านหรือ key) ส่วน sign-in อยู่ในโฟลเดอร์ Azure CLI ของแต่ละ profile แอปขอ token อายุสั้นจาก CLI ทุกครั้ง', en: 'Settings live in ~/Library/Application Support/Halcyon/halcyon.json (no passwords or keys). Sign-ins stay in each profile’s Azure CLI folder; Halcyon asks the CLI for short-lived tokens.' } },
+    ],
+  },
+];
+
+export function openGuide(section) {
+  pendingSection = section || null;
+  document.querySelector('.modal-back')?.querySelector('.modal-x')?.click();
+  window.__halcyon.actions.nav('guide');
+}
+
+export function renderGuide(A) {
+  const body = h('div', { class: 'guide-body' });
+  const toc = h('nav', { class: 'guide-toc' });
+  const page = h('div', { class: 'guide' },
+    h('div', { class: 'guide-head drag' },
+      h('div', {}, h('h1', {}, lang === 'th' ? 'คู่มือ Halcyon' : 'Halcyon guide'),
+        h('div', { class: 'muted' }, lang === 'th' ? 'ทุกฟีเจอร์ในหน้าเดียว กด “ดูเลย” เพื่อไปที่หน้าจอจริง' : 'Every feature on one page. Press “Show me” to jump to the real screen.')),
+      h('span', { class: 'grow' }),
+      h('div', { class: 'seg' }, [['th', 'ไทย'], ['en', 'English']].map(([k, l]) => h('button', { class: lang === k ? 'on' : '', onclick: () => { lang = k; try { localStorage.setItem('halcyon.guideLang', k); } catch { /* ignore */ } A.nav('guide'); window.__halcyon.render(true); } }, l)))),
+    h('div', { class: 'guide-main' }, toc, body));
+
+  for (const s of SECTIONS) {
+    toc.append(h('button', { class: 'toc-item', onclick: () => body.querySelector('#g-' + s.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) },
+      h('span', { class: 'nav-ic', style: { '--tint': s.tint } }, icon(s.icon)), h('span', { class: 'ell' }, t(s.title))));
+    const show = s.go || s.cmd
+      ? h('button', { class: 'btn sm', onclick: () => (s.cmd ? window.__halcyon.command(s.cmd) : A.nav(s.go)) }, icon('chevronRight'), lang === 'th' ? 'ดูเลย' : 'Show me')
+      : null;
+    const sec = h('section', { class: 'card guide-sec', id: 'g-' + s.id },
+      h('div', { class: 'gs-head' }, h('span', { class: 'rtile', style: { '--tint': s.tint } }, icon(s.icon)), h('h2', {}, t(s.title)), h('span', { class: 'grow' }), show),
+      s.intro ? h('p', { class: 'gs-intro' }, t(s.intro)) : null);
+    if (s.items) {
+      sec.append(h('div', { class: 'gs-items' }, s.items.map((it) => h('div', { class: 'gs-item' },
+        h('div', { class: 'gs-h' }, h('b', {}, t(it.h)), it.keys ? h('span', { class: 'gs-keys' }, K(...it.keys)) : null,
+          it.cmd ? h('button', { class: 'link sm', onclick: () => window.__halcyon.command(it.cmd) }, lang === 'th' ? 'เปิด' : 'Open') : null),
+        h('p', {}, t(it.p)),
+        it.code ? h('div', { class: 'gs-code' }, h('code', { class: 'ell grow' }, it.code), h('button', { class: 'icon-btn sm', title: 'Copy', onclick: () => api.clipboard.write(it.code) }, icon('copy'))) : null))));
+    }
+    if (s.table) sec.append(h('div', { class: 'gs-keytable' }, s.table.map(([keys, label]) => h('div', { class: 'gs-krow' }, h('span', { class: 'gs-keys' }, K(...keys)), h('span', {}, t(label))))));
+    body.append(sec);
+  }
+  if (pendingSection) {
+    const id = pendingSection; pendingSection = null;
+    requestAnimationFrame(() => body.querySelector('#g-' + id)?.scrollIntoView({ block: 'start' }));
+  }
+  return page;
+}

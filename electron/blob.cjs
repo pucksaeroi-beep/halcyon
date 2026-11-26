@@ -201,6 +201,15 @@ class BlobExplorer {
     return k;
   }
 
+  /** Write one blob from text or bytes (used by the MCP blob_write tool). */
+  async put(profile, accountId, container, name, body, contentType) {
+    if (!name || name.endsWith('/')) throw new Error('Give the blob a file name, e.g. reports/today.json');
+    const buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body ?? ''), 'utf8');
+    const { svc } = await this.client(profile, accountId);
+    await svc.getContainerClient(container).getBlockBlobClient(name).uploadData(buf, { blobHTTPHeaders: { blobContentType: contentType || contentTypeOf(name) } });
+    return { name, size: buf.length };
+  }
+
   async remove(profile, accountId, container, names) {
     const { svc } = await this.client(profile, accountId);
     const cc = svc.getContainerClient(container);

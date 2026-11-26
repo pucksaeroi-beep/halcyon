@@ -3,6 +3,7 @@
 // sign-ins stay in each profile's Azure CLI folder.
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const DEFAULTS = {
   profiles: [],
@@ -10,6 +11,7 @@ const DEFAULTS = {
   subs: {}, // profileId → subscriptionId
   settings: { theme: 'system', groupBy: 'type', sasHours: 24 },
   recent: [], // recently opened resource ids
+  mcp: { enabled: false, port: 7433, requireToken: true, token: null, policies: {} }, // policies: profileId → {access, secrets, confirmWrites}
   bounds: null,
 };
 
@@ -19,7 +21,8 @@ class Store {
     fs.mkdirSync(dir, { recursive: true });
     let data = {};
     try { data = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { /* first run */ }
-    this.data = { ...structuredClone(DEFAULTS), ...data, settings: { ...DEFAULTS.settings, ...(data.settings || {}) } };
+    this.data = { ...structuredClone(DEFAULTS), ...data, settings: { ...DEFAULTS.settings, ...(data.settings || {}) }, mcp: { ...DEFAULTS.mcp, ...(data.mcp || {}) } };
+    if (!this.data.mcp.token) this.data.mcp.token = crypto.randomBytes(24).toString('base64url');
     if (!this.data.profiles.length) this.data.profiles = seedProfiles();
     if (!this.data.profiles.find((p) => p.id === this.data.profileId)) this.data.profileId = this.data.profiles[0]?.id || null;
     this.save();
@@ -61,6 +64,7 @@ class Store {
   removeProfile(id) {
     this.data.profiles = this.data.profiles.filter((p) => p.id !== id);
     delete this.data.subs[id];
+    delete this.data.mcp.policies[id];
     if (this.data.profileId === id) this.data.profileId = this.data.profiles[0]?.id || null;
     this.save();
   }

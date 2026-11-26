@@ -227,6 +227,20 @@ function createMockCloud({ latency = 120 } = {}) {
       }
       return written;
     },
+    async blobPut(p, id, c, name, body, type) { if (!name || name.endsWith('/')) throw new Error('Give the blob a file name, e.g. reports/today.json'); const buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body ?? ''), 'utf8'); cont(id, c)[name] = { body: buf, modified: Date.now(), tier: 'Hot' }; return { name, size: buf.length }; },
+    /** azure_api in demo mode: GET of a known resource id or a subscription's resource list; anything else is echoed. */
+    async rest(p, method, url, body) {
+      await wait();
+      const path = new URL(url, 'https://management.azure.com').pathname.replace(/\/$/, '');
+      if (method === 'GET') {
+        const r = resources.find((x) => x.id.toLowerCase() === path.toLowerCase());
+        if (r) return self.resource(p, r.id);
+        const m = /^\/subscriptions\/([^/]+)(\/resourceGroups\/([^/]+))?\/resources$/i.exec(path);
+        if (m) return { value: (await self.resources(p, m[1])).filter((x) => !m[3] || x.group.toLowerCase() === m[3].toLowerCase()) };
+        throw new Error(`(demo) No mock data for GET ${path}`);
+      }
+      return { demo: true, method, path, body: body ?? null };
+    },
     async blobMkdir(p, id, c, key) { const k = folderKey(key); cont(id, c)[k + FOLDER_MARKER] = { body: Buffer.alloc(0), modified: Date.now(), tier: 'Hot' }; return k; },
     async blobDelete(p, id, c, names) {
       const all = cont(id, c);

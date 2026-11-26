@@ -5,15 +5,16 @@
 # Halcyon
 
 **A calm, fast Azure explorer for macOS.**
-Browse Blob Storage like Finder, reveal Key Vault secrets, copy AI Foundry keys, stop PostgreSQL to save money, run KQL, and see what you're spending: all without the Azure Portal.
+Browse Blob Storage like Finder, reveal Key Vault secrets, copy AI Foundry keys, stop PostgreSQL to save money, run KQL, and see what you're spending: all without the Azure Portal. A permissioned MCP server lets Claude Code work with your Azure and Blob Storage too.
 
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-black?logo=apple)](#-download)
 [![Electron](https://img.shields.io/badge/Electron-39-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-a855f7)](#-ai-access-mcp)
 
 <a href="https://github.com/pucksaeroi-beep/halcyon/releases/latest/download/Halcyon-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download_for_macOS-1a7fe0?style=for-the-badge&logo=apple&logoColor=white" height="44" alt="Download for macOS" /></a>
 
-[Download](#-download) · [Features](#-features) · [Shortcuts](#%EF%B8%8F-shortcuts) · [Install from source](#-install-from-source) · [Where data lives](#-where-data-lives) · [ภาษาไทย](#-ภาษาไทย)
+[Download](#-download) · [Features](#-features) · [AI access (MCP)](#-ai-access-mcp) · [Shortcuts](#%EF%B8%8F-shortcuts) · [Install from source](#-install-from-source) · [Where data lives](#-where-data-lives) · [ภาษาไทย](#-ภาษาไทย)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png" />
@@ -39,6 +40,8 @@ The Azure Portal can do everything, but it's slow and every task takes many clic
 - **One list of everything** in the subscription, grouped by service, with instant filtering and **⌘K** to jump anywhere.
 - **Blob Storage that feels like Finder**: folders, drag-and-drop upload, preview, multi-select download and share links.
 - **Work and personal accounts never mix.** Each profile is its own Azure CLI folder (`AZURE_CONFIG_DIR`), so switching is one click.
+- **Your AI assistant can help, within limits you set.** The built-in MCP server shares only the profiles you pick, read-only or read-write, with or without secrets.
+- **A guide inside the app** (<kbd>⌘?</kbd>) explains every feature in Thai and English, with buttons that jump to the real screen.
 - **Your password never reaches the app.** Sign-in happens in your browser through `az login`; Halcyon only asks the CLI for short-lived tokens.
 
 ## ✨ Features
@@ -70,12 +73,49 @@ Run KQL with <kbd>⌘↩</kbd> over the last hour, day, week or month, and sort 
 <tr><td><img src="docs/screenshots/network.png" alt="Network security group rules" /></td>
 <td><h3>Networking &amp; identity</h3>
 VNets with their subnets, NSG rules sorted by priority, route tables, private endpoints with their DNS, NICs, and the client and principal IDs of managed identities. Every resource also has a collapsible <b>JSON</b> view and an <b>Open in Portal</b> button for anything else.</td></tr>
+<tr><td><img src="docs/screenshots/mcp.png" alt="AI access (MCP)" /></td>
+<td><h3>AI access (MCP)</h3>
+Share an Azure profile with Claude Code or any MCP client: <b>read only</b> or <b>read &amp; write</b>, secrets on or off, and a dialog before every change. The AI can list and read resources, call any Azure REST API, run KQL, and browse, read, download, upload and write blobs. See <a href="#-ai-access-mcp">below</a>.</td></tr>
+<tr><td><img src="docs/screenshots/guide.png" alt="In-app guide" /></td>
+<td><h3>Guide</h3>
+Every feature on one page, in Thai or English, with its shortcut and a <b>Show me</b> button that opens the real screen. Open it from the sidebar or <kbd>⌘?</kbd>.</td></tr>
 <tr><td><img src="docs/screenshots/profiles.png" alt="Profiles" /></td>
 <td><h3>Profiles &amp; cost</h3>
 Add as many sign-ins as you like (work, personal, a customer's tenant). The Overview shows month-to-date cost per day, cost by service and your budget, so a surprise bill doesn't stay a surprise.</td></tr>
 </table>
 
 Also supported with highlights and JSON: Container Registry (repositories, tags, <code>docker pull</code> commands), Email Communication, Cosmos DB, SQL, App Service, Container Apps, Static Web Apps, public IPs, private DNS zones, Portal dashboards and any other resource type.
+
+## 🤖 AI access (MCP)
+
+Halcyon runs an [MCP](https://modelcontextprotocol.io) server on `127.0.0.1:7433`, so Claude Code and other AI clients can work with Azure through your existing sign-ins. Open **AI Access** (<kbd>⇧⌘M</kbd>), turn the server on, and choose per profile:
+
+| Per profile | |
+|---|---|
+| **Off** (default) | Hidden from AI clients. |
+| **Read only** | Subscriptions, resources, any `GET` on the Azure REST API, KQL queries, and listing, reading and downloading blobs. Nothing in Azure can change. |
+| **Read & write** | Adds `PUT` / `PATCH` / `DELETE`, start / stop, Key Vault secret updates, and uploading, writing and deleting blobs. With **Ask me before every change** on (the default), Halcyon shows the call in a dialog and waits for Allow / Deny. |
+| **Share secrets** | Off by default. Allows account keys, connection strings, Key Vault secret values and SAS share links. |
+
+Every call runs with that profile's own Azure CLI token, so Azure RBAC still applies on top. Requests need a bearer token, and only `localhost` is accepted (no browser pages). **Recent AI activity** in the same window lists every call, including denied ones.
+
+Connect Claude Code with one command (the **Copy** button fills in your token):
+
+```bash
+claude mcp add --transport http halcyon http://127.0.0.1:7433/mcp --header "Authorization: Bearer <token>"
+```
+
+Tools:
+
+- `list_profiles`, `list_subscriptions`, `list_resources`, `get_resource`
+- `azure_api`: any Resource Manager call (plus Key Vault and Log Analytics / App Insights APIs). Halcyon adds the `api-version` when it's missing.
+- `service_action`: ready-made actions such as Key Vault secrets, PostgreSQL databases and start / stop, Foundry deployments, Service Bus counts and ACR tags
+- `run_kql`
+- `blob_list_containers`, `blob_list`, `blob_read` (text and images), `blob_download` (a file, a folder or a whole container)
+- With write access: `blob_write`, `blob_upload`, `blob_mkdir`, `blob_delete`, `blob_create_container`, `blob_delete_container`
+- With secrets: `blob_share_link`
+
+Things to ask: *"What in rg-lab costs the most, and can anything be stopped?"* · *"Find 500 errors in App Insights in the last hour."* · *"Upload ~/reports to the docs container."* · *"Download the brand/ folder."*
 
 ## ⌨️ Shortcuts
 
@@ -90,6 +130,8 @@ Also supported with highlights and JSON: Container Registry (repositories, tags,
 | <kbd>⌘R</kbd> | Refresh |
 | <kbd>⇧⌘O</kbd> | Open the selected resource in the Azure Portal |
 | <kbd>⌘,</kbd> | Profiles & sign-in |
+| <kbd>⇧⌘M</kbd> | AI access (MCP) |
+| <kbd>⌘?</kbd> | Guide |
 | <kbd>⌘B</kbd> | Toggle the sidebar |
 | <kbd>⌘↩</kbd> | Run a KQL query |
 
@@ -110,7 +152,7 @@ npm run install-app  # build and copy Halcyon.app to /Applications
 | What | Where |
 |---|---|
 | Sign-ins and tokens | Each profile's Azure CLI folder, e.g. `~/.azure` or `~/.azure-personal`. Halcyon doesn't copy them. |
-| Settings (profiles, theme, recent items, window size) | `~/Library/Application Support/Halcyon/halcyon.json` |
+| Settings (profiles, theme, recent items, window size, MCP token and per-profile AI access) | `~/Library/Application Support/Halcyon/halcyon.json` |
 | Your files and secrets | Stay in Azure. Downloads go where you choose. |
 
 Halcyon talks only to Azure (`management.azure.com`, your storage, vault and log endpoints) and to `api.ipify.org` when you click **Allow My IP**. Nothing else is sent anywhere.
@@ -125,14 +167,15 @@ electron/
   arm.cjs       Resource Manager client + per-service actions (Key Vault, PostgreSQL, Foundry, Redis, Service Bus, ACR, KQL, cost)
   blob.cjs      Blob Storage explorer (@azure/storage-blob): list, upload, download, delete, SAS, preview
   cloud.cjs     the surface the window uses; mock.cjs offers the same one with fake data
+  mcp.cjs       MCP server (Streamable HTTP) and its permission checks
   store.cjs     settings file
 src/
   main.js       state, actions, layout
-  views/        sidebar, list, overview, detail, blobs, panels (service tabs)
-  dialogs/      profiles, ⌘K palette
+  views/        sidebar, list, overview, detail, blobs, panels (service tabs), guide
+  dialogs/      profiles, ⌘K palette, AI access (MCP)
   ui/           DOM helpers, overlays, tables, JSON tree, charts, icons
   lib/catalog.js  friendly names, categories, highlights and tabs per resource type
-test/           node --test (ARM helpers, cost parsing, uploads, store, mock round-trip)
+test/           node --test (ARM helpers, cost parsing, uploads, store, MCP permissions + HTTP round trips, mock round-trip)
 ```
 
 Screenshots are taken from the built-in demo data (`HALCYON_MOCK=1`); every name, key and number in them is made up.
@@ -156,6 +199,9 @@ Screenshots are taken from the built-in demo data (`HALCYON_MOCK=1`); every name
 - **Log Analytics / App Insights:** รัน KQL ด้วย ⌘↩
 - **Network:** ดู subnet, กฎ NSG, route table และ private endpoint เป็นตาราง
 - **หน้า Overview:** ดูค่าใช้จ่ายเดือนนี้รายวัน แยกตามบริการ และเทียบกับ budget
+- **คู่มือในแอป (⌘?):** อธิบายทุกฟีเจอร์เป็นภาษาไทยและอังกฤษ พร้อมปุ่ม "ดูเลย" ที่พาไปหน้าจอจริง
+
+**AI access (MCP):** เปิดหน้าต่าง AI Access (⇧⌘M) แล้วเปิดสวิตช์ เลือกสิทธิ์ให้แต่ละ profile ได้ 3 แบบ คือ ปิด, อ่านอย่างเดียว หรืออ่านและแก้ไข ถ้าจะให้ AI เห็น key, connection string, ค่า secret หรือสร้างลิงก์แชร์ได้ ต้องติ๊ก **Share secrets** (ค่าเริ่มต้นปิดไว้) ถ้าเปิด **Ask me before every change** แอปจะถามก่อนทุกครั้งที่ AI จะแก้ไขอะไรใน Azure จากนั้นกด **Copy** แล้ววางคำสั่งใน Terminal เพื่อเชื่อมกับ Claude Code AI จะเรียก Azure REST API ได้ทุกตัว รัน KQL ได้ และใช้ Blob ได้ครบ ทั้งดูรายการ อ่าน ดาวน์โหลด อัปโหลด เขียนไฟล์ สร้างโฟลเดอร์ และลบ
 
 **ปลอดภัยกับหลายบัญชี:** แต่ละโปรไฟล์ใช้โฟลเดอร์ Azure CLI ของตัวเอง (`AZURE_CONFIG_DIR`) บัญชีที่ทำงานกับบัญชีส่วนตัวจึงไม่ปนกัน การล็อกอินทำผ่านเบราว์เซอร์ด้วย `az login` แอปไม่เห็นรหัสผ่าน ขอแค่โทเค็นอายุสั้นจาก CLI
 

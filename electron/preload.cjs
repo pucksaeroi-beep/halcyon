@@ -13,6 +13,7 @@ const CHANNELS = [
   'profile:add', 'profile:update', 'profile:remove', 'profile:whoami', 'profile:login', 'profile:logout',
   'arm:subscriptions', 'arm:resources', 'arm:groups', 'arm:resource', 'arm:cost', 'arm:action',
   'blob:containers', 'blob:createContainer', 'blob:deleteContainer', 'blob:list', 'blob:upload', 'blob:download', 'blob:mkdir', 'blob:delete', 'blob:sas', 'blob:preview',
+  'mcp:state', 'mcp:set', 'mcp:activity',
   'shell:open', 'shell:reveal', 'clipboard:write', 'net:myip',
 ];
 const api = {};
@@ -20,7 +21,7 @@ for (const ch of CHANNELS) {
   const [ns, fn] = ch.split(':');
   (api[ns] ||= {})[fn] = (...a) => call(ch, ...a);
 }
-api.on = { menu: on('menu'), blobProgress: on('blob:progress') };
+api.on = { menu: on('menu'), blobProgress: on('blob:progress'), mcpActivity: on('mcp:activity'), mcpError: on('mcp:error') };
 /** Local paths of files dropped onto the window (File.path is gone in modern Electron). */
 // Takes one File: a FileList can't cross the context bridge ("files is not iterable"), so the caller maps over it.
 api.pathOf = (file) => webUtils.getPathForFile(file) || '';
