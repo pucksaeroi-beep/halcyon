@@ -186,6 +186,7 @@ function renderEmpty(signedOut) {
     return h('div', { class: 'empty big' }, h('div', { class: 'empty-art' }, icon('terminal')), h('h2', {}, 'Azure CLI is not installed'),
       h('p', {}, 'Halcyon signs in through the Azure CLI, so it never sees your password.'),
       h('pre', { class: 'cmd' }, 'brew install azure-cli'),
+      h('p', { class: 'muted sm' }, 'Installed with pip or in a venv? Halcyon finds it when `az` works in Terminal.'),
       h('button', { class: 'btn', onclick: () => location.reload() }, icon('refresh'), 'Check again'));
   }
   if (!p) {

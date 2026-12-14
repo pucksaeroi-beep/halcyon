@@ -1,6 +1,6 @@
 'use strict';
 // The one surface the window talks to. `createCloud()` is the real Azure; mock.cjs offers the same methods.
-const { AzCli } = require('./az.cjs');
+const { AzCli, findAz } = require('./az.cjs');
 const { Arm } = require('./arm.cjs');
 const { BlobExplorer } = require('./blob.cjs');
 const { Network } = require('./network.cjs');
@@ -12,7 +12,7 @@ function createCloud({ systemLookup } = {}) {
   const blob = new BlobExplorer(arm);
   return {
     mock: false,
-    azPath: () => az.bin,
+    azPath: () => az.bin || (az.bin = findAz()), // look again after the user installs it
     whoami: (p) => az.whoami(p),
     login: (p) => az.login(p, { tenant: p.tenant }),
     logout: (p) => az.logout(p),

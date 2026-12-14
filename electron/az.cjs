@@ -1,21 +1,40 @@
 'use strict';
 // Azure CLI bridge. Every profile is one AZURE_CONFIG_DIR, so a work login and a personal login never mix.
 // Halcyon never sees a password: `az login` opens the browser, and we only ask the CLI for short-lived tokens.
-const { execFile, spawn } = require('child_process');
+const { execFile, execFileSync, spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
 const AZ_CANDIDATES = ['/opt/homebrew/bin/az', '/usr/local/bin/az', '/usr/bin/az'];
+// pip / pipx / venv installs in the home folder (e.g. python3 -m venv ~/azure-cli-venv && pip install azure-cli)
+const HOME_CANDIDATES = ['.local/bin/az', 'azure-cli-venv/bin/az', '.azure-cli-venv/bin/az', 'azure-cli/bin/az', '.venv/bin/az', 'venv/bin/az'];
 
-/** Finder-launched apps get a tiny PATH, so look in the usual Homebrew places first. */
-function findAz() {
-  for (const p of AZ_CANDIDATES) if (fs.existsSync(p)) return p;
-  for (const dir of (process.env.PATH || '').split(':')) {
-    const p = path.join(dir, 'az');
-    if (dir && fs.existsSync(p)) return p;
+const isExe = (p) => { try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile(); } catch { return false; } };
+
+/** Ask the user's login shell where az is, so anything their .zshrc / .zprofile puts on PATH works too. */
+function shellLookup(env = process.env) {
+  const shell = env.SHELL && path.isAbsolute(env.SHELL) ? env.SHELL : '/bin/zsh';
+  try {
+    const out = execFileSync(shell, ['-ilc', 'command -v az'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    return out.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('/')).pop() || null;
+  } catch { return null; }
+}
+
+/**
+ * Finder-launched apps get a tiny PATH, so look in the usual places first:
+ * $HALCYON_AZ, Homebrew, pip/pipx/venv folders in home, this process's PATH, and finally the login shell's PATH.
+ */
+function findAz({ env = process.env, home = os.homedir(), lookup = shellLookup, candidates = AZ_CANDIDATES } = {}) {
+  if (env.HALCYON_AZ && isExe(env.HALCYON_AZ)) return env.HALCYON_AZ;
+  for (const p of candidates) if (isExe(p)) return p;
+  for (const rel of HOME_CANDIDATES) { const p = path.join(home, rel); if (isExe(p)) return p; }
+  for (const dir of (env.PATH || '').split(':')) {
+    const p = dir && path.join(dir, 'az');
+    if (p && isExe(p)) return p;
   }
-  return null;
+  const p = lookup(env);
+  return p && isExe(p) ? p : null;
 }
 
 const expandHome = (p) => (p && p.startsWith('~') ? path.join(os.homedir(), p.slice(1)) : p);
@@ -137,4 +156,4 @@ function cleanAzError(s) {
     .slice(0, 600);
 }
 
-module.exports = { AzCli, findAz, discoverProfiles, expandHome, cleanAzError };
+module.exports = { AzCli, findAz, shellLookup, discoverProfiles, expandHome, cleanAzError };
