@@ -182,10 +182,54 @@ const SECTIONS = [
   },
 ];
 
+const REPO = 'https://github.com/pucksaeroi-beep/halcyon';
+
+/** The whole guide in one language as Markdown, for the Download .md button. */
+export function guideMarkdown(l = lang, version = '') {
+  const tt = (x) => (typeof x === 'string' ? x : x?.[l] ?? x?.en ?? '');
+  const fence = (code) => {
+    const kind = /^(curl|brew|claude|export|java -jar|mvn)\b/.test(code) ? 'bash' : /HttpRequest|new \w+\(|;\s*$/m.test(code) ? 'java' : '';
+    return '```' + kind + '\n' + code + '\n```';
+  };
+  const linkDocs = (text) => text
+    .replace(/docs\/file-api\.md/g, `[docs/file-api.md](${REPO}/blob/main/docs/file-api.md)`)
+    .replace(/examples\/spring-batch-blob/g, `[examples/spring-batch-blob](${REPO}/tree/main/examples/spring-batch-blob)`);
+  const out = [
+    `# ${l === 'th' ? 'คู่มือ Halcyon' : 'Halcyon guide'}${version ? ` (v${version})` : ''}`,
+    '',
+    l === 'th' ? `ทุกฟีเจอร์ของ Halcyon ในไฟล์เดียว · ${REPO}` : `Every Halcyon feature in one file · ${REPO}`,
+    '',
+    ...SECTIONS.map((s, i) => `${i + 1}. [${tt(s.title)}](#${tt(s.title).toLowerCase().replace(/[^\p{L}\p{M}\p{N} _-]/gu, '').replace(/ /g, '-')})`),
+  ];
+  for (const s of SECTIONS) {
+    out.push('', `## ${tt(s.title)}`, '');
+    if (s.intro) out.push(linkDocs(tt(s.intro)), '');
+    for (const it of s.items || []) {
+      out.push(`### ${tt(it.h)}${it.keys ? '  ' + it.keys.map((k) => '`' + k + '`').join(' ') : ''}`, '', linkDocs(tt(it.p)), '');
+      if (it.code) out.push(fence(it.code), '');
+    }
+    if (s.table) {
+      out.push(l === 'th' ? '| คีย์ | ทำอะไร |' : '| Keys | Action |', '|---|---|');
+      for (const [keys, label] of s.table) out.push(`| ${keys.map((k) => '`' + k + '`').join(' ')} | ${tt(label)} |`);
+      out.push('');
+    }
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+}
+
 export function openGuide(section) {
   pendingSection = section || null;
   document.querySelector('.modal-back')?.querySelector('.modal-x')?.click();
   window.__halcyon.actions.nav('guide');
+}
+
+async function downloadMd() {
+  const { toast } = await import('../ui/overlay.js');
+  const version = window.__halcyon?.S?.app?.version || '';
+  try {
+    const saved = await api.file.saveText(`halcyon-guide-${lang}.md`, guideMarkdown(lang, version));
+    if (saved) toast(lang === 'th' ? 'บันทึกคู่มือแล้ว' : 'Guide saved', 'ok');
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 export function renderGuide(A) {
@@ -196,6 +240,7 @@ export function renderGuide(A) {
       h('div', {}, h('h1', {}, lang === 'th' ? 'คู่มือ Halcyon' : 'Halcyon guide'),
         h('div', { class: 'muted' }, lang === 'th' ? 'ทุกฟีเจอร์ในหน้าเดียว กด “ดูเลย” เพื่อไปที่หน้าจอจริง' : 'Every feature on one page. Press “Show me” to jump to the real screen.')),
       h('span', { class: 'grow' }),
+      h('button', { class: 'btn sm', title: lang === 'th' ? 'บันทึกคู่มือนี้เป็นไฟล์ Markdown' : 'Save this guide as a Markdown file', onclick: downloadMd }, icon('download'), lang === 'th' ? 'ดาวน์โหลด .md' : 'Download .md'),
       h('div', { class: 'seg' }, [['th', 'ไทย'], ['en', 'English']].map(([k, l]) => h('button', { class: lang === k ? 'on' : '', onclick: () => { lang = k; try { localStorage.setItem('halcyon.guideLang', k); } catch { /* ignore */ } A.nav('guide'); window.__halcyon.render(true); } }, l)))),
     h('div', { class: 'guide-main' }, toc, body));
 

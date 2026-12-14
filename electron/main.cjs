@@ -120,6 +120,12 @@ function registerIpc() {
 
   handle('shell:open', (url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
   handle('shell:reveal', (p) => shell.showItemInFolder(p));
+  handle('file:saveText', async (name, text) => {
+    const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), path.basename(String(name))), filters: [{ name: 'Markdown', extensions: ['md'] }] });
+    if (r.canceled || !r.filePath) return null;
+    fs.writeFileSync(r.filePath, String(text), 'utf8');
+    return r.filePath;
+  });
   handle('clipboard:write', (t) => clipboard.writeText(String(t)));
   handle('net:myip', async (pid) => {
     if (MOCK) return '203.0.113.7';
