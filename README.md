@@ -120,6 +120,17 @@ Tools:
 
 Things to ask: *"What in rg-lab costs the most, and can anything be stopped?"* · *"Find 500 errors in App Insights in the last hour."* · *"Upload ~/reports to the docs container."* · *"Download the brand/ folder."*
 
+### File API for programs (read-only)
+
+The same server answers plain HTTP for programs on your Mac, such as a Java batch you are testing against a dev storage account. It signs in with the profile's `az login`, so no account keys or connection strings are needed. It only reads: `GET` and `HEAD`, any file type and size, streamed.
+
+```bash
+curl -H "Authorization: Bearer $HALCYON_TOKEN" "http://127.0.0.1:7433/api/list/<account>/<container>?prefix=input/&recursive=true"
+curl -H "Authorization: Bearer $HALCYON_TOKEN" -o report.xlsx "http://127.0.0.1:7433/api/file/<account>/<container>/input/report.xlsx"
+```
+
+Routes, status codes and a runnable Spring Batch example (txt/csv + Excel, switching to the Azure SDK with Managed Identity when deployed): [docs/file-api.md](docs/file-api.md) and [examples/spring-batch-blob](examples/spring-batch-blob).
+
 ## 🌐 Proxy / no proxy
 
 Open **Profiles & sign-in** (<kbd>⌘,</kbd>) and press the globe button of a profile:
@@ -184,7 +195,7 @@ electron/
   arm.cjs       Resource Manager client + per-service actions (Key Vault, PostgreSQL, Foundry, Redis, Service Bus, ACR, KQL, cost)
   blob.cjs      Blob Storage explorer (@azure/storage-blob): list, upload, download, delete, SAS, preview
   cloud.cjs     the surface the window uses; mock.cjs offers the same one with fake data
-  mcp.cjs       MCP server (Streamable HTTP) and its permission checks
+  mcp.cjs       MCP server (Streamable HTTP), the read-only file API (/api/…) and their permission checks
   proxy.cjs     proxy URLs, no-proxy rules, HTTP CONNECT / SOCKS5 dialing, local bridge (no dependencies)
   network.cjs   per-profile route: one bridge feeds the Azure CLI, fetch and the Blob SDK
   store.cjs     settings file
@@ -194,7 +205,7 @@ src/
   dialogs/      profiles, network (proxy), ⌘K palette, AI access (MCP)
   ui/           DOM helpers, overlays, tables, JSON tree, charts, icons
   lib/catalog.js  friendly names, categories, highlights and tabs per resource type
-test/           node --test (ARM helpers, cost parsing, uploads, store, MCP permissions + HTTP round trips, proxies through local HTTP/SOCKS5 test proxies, mock round-trip)
+test/           node --test (ARM helpers, cost parsing, uploads, store, MCP permissions + HTTP round trips, file API, proxies through local HTTP/SOCKS5 test proxies, mock round-trip)
 ```
 
 Screenshots are taken from the built-in demo data (`HALCYON_MOCK=1`); every name, key and number in them is made up.
@@ -222,6 +233,8 @@ Screenshots are taken from the built-in demo data (`HALCYON_MOCK=1`); every name
 - **คู่มือในแอป (⌘?):** อธิบายทุกฟีเจอร์เป็นภาษาไทยและอังกฤษ พร้อมปุ่ม "ดูเลย" ที่พาไปหน้าจอจริง
 
 **AI access (MCP):** เปิดหน้าต่าง AI Access (⇧⌘M) แล้วเปิดสวิตช์ เลือกสิทธิ์ให้แต่ละ profile ได้ 3 แบบ คือ ปิด, อ่านอย่างเดียว หรืออ่านและแก้ไข ถ้าจะให้ AI เห็น key, connection string, ค่า secret หรือสร้างลิงก์แชร์ได้ ต้องติ๊ก **Share secrets** (ค่าเริ่มต้นปิดไว้) ถ้าเปิด **Ask me before every change** แอปจะถามก่อนทุกครั้งที่ AI จะแก้ไขอะไรใน Azure จากนั้นกด **Copy** แล้ววางคำสั่งใน Terminal เพื่อเชื่อมกับ Claude Code AI จะเรียก Azure REST API ได้ทุกตัว รัน KQL ได้ และใช้ Blob ได้ครบ ทั้งดูรายการ อ่าน ดาวน์โหลด อัปโหลด เขียนไฟล์ สร้างโฟลเดอร์ และลบ
+
+**File API สำหรับโปรแกรม:** โปรแกรมบนเครื่องเดียวกัน เช่น Java batch ที่กำลังทดสอบ อ่านไฟล์ใน Blob ผ่าน Halcyon ด้วย HTTP ธรรมดาได้ (`/api/list`, `/api/file`) ใช้ `az login` ของ profile ไม่ต้องใช้ access key และอ่านได้อย่างเดียว คู่มือและตัวอย่าง Spring Batch อยู่ที่ [docs/file-api.md](docs/file-api.md)
 
 **ปลอดภัยกับหลายบัญชี:** แต่ละโปรไฟล์ใช้โฟลเดอร์ Azure CLI ของตัวเอง (`AZURE_CONFIG_DIR`) บัญชีที่ทำงานกับบัญชีส่วนตัวจึงไม่ปนกัน การล็อกอินทำผ่านเบราว์เซอร์ด้วย `az login` แอปไม่เห็นรหัสผ่าน ขอแค่โทเค็นอายุสั้นจาก CLI
 

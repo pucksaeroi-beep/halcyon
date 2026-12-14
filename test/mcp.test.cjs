@@ -131,3 +131,59 @@ test('unshared profiles are invisible', async () => {
     assert.ok(r.error && /not shared any/.test(r.text));
   } finally { await t.stop(); }
 });
+
+test('file API: list and stream any file type, read-only, same token and policy', async () => {
+  const t = await boot({ [P]: { access: 'read' } });
+  const port = t.srv.server.address().port;
+  const get = (p, { token = 'test-token', method = 'GET', headers = {} } = {}) => fetch(`http://127.0.0.1:${port}${p}`, { method, headers: { authorization: `Bearer ${token}`, ...headers } });
+  try {
+    assert.equal((await get('/api/profiles', { token: 'nope' })).status, 401);
+    const profs = await (await get('/api/profiles')).json();
+    assert.deepEqual(profs.map((p) => p.name), ['Personal']);
+
+    const conts = await (await get('/api/containers/stlumenassets')).json();
+    assert.ok(conts.containers.some((c) => c.name === 'assets'));
+
+    const top = await (await get('/api/list/stlumenassets/assets')).json();
+    assert.ok(top.folders.includes('docs/'));
+    assert.ok(top.files.some((f) => f.name === 'robots.txt'));
+    const deep = await (await get('/api/list/stlumenassets/assets?prefix=docs/&recursive=true')).json();
+    assert.deepEqual(deep.files.map((f) => f.name), ['docs/getting-started.md', 'docs/pricing.csv']);
+    assert.equal(deep.files[1].content_type, 'text/csv');
+
+    const csv = await get('/api/file/stlumenassets/assets/docs/pricing.csv');
+    assert.equal(csv.status, 200);
+    assert.equal(csv.headers.get('content-type'), 'text/csv');
+    assert.match(await csv.text(), /^plan,seats,price/);
+
+    // binary (Excel) bytes come back untouched; names with spaces and Thai work when encoded
+    const bytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0xff, 0x10, 0x80]);
+    const mock = t.srv.deps.cloud;
+    const acc = (await mock.resources({ id: P }, (await mock.subscriptions({ id: P }))[0].id)).find((r) => r.name === 'stlumenassets').id;
+    await mock.blobPut({ id: P }, acc, 'assets', 'รายงาน/ยอดขาย Q4.xlsx', bytes);
+    const x = await get('/api/file/stlumenassets/assets/' + encodeURIComponent('รายงาน') + '/' + encodeURIComponent('ยอดขาย Q4.xlsx') + '?download');
+    assert.equal(x.status, 200);
+    assert.match(x.headers.get('content-type'), /spreadsheetml/);
+    assert.match(x.headers.get('content-disposition'), /^attachment; filename\*=UTF-8''/);
+    assert.deepEqual(Buffer.from(await x.arrayBuffer()), bytes);
+    const head = await get('/api/file/stlumenassets/assets/docs/pricing.csv', { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(+head.headers.get('content-length'), Buffer.byteLength('plan,seats,price\nfree,1,0\nteam,5,19\nbusiness,25,79\n'));
+
+    assert.equal((await get('/api/file/stlumenassets/assets/missing.txt')).status, 404);
+    assert.equal((await get('/api/file/nosuchaccount/assets/a.txt')).status, 404);
+    assert.equal((await get('/api/list/stlumenassets/assets', { method: 'DELETE' })).status, 405);
+    assert.equal((await get('/api/file/stlumenassets/assets/a.txt', { headers: { 'x-halcyon-profile': 'Work' } })).status, 400);
+  } finally { await t.stop(); }
+});
+
+test('file API refuses profiles that are not shared, and browser pages', async () => {
+  const t = await boot({ [P]: { access: 'off' } });
+  const port = t.srv.server.address().port;
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/api/list/stlumenassets/assets`, { headers: { authorization: 'Bearer test-token' } });
+    assert.equal(r.status, 400);
+    const o = await fetch(`http://127.0.0.1:${port}/api/profiles`, { headers: { authorization: 'Bearer test-token', origin: 'https://evil.example' } });
+    assert.equal(o.status, 403);
+  } finally { await t.stop(); }
+});

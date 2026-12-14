@@ -2,6 +2,7 @@
 // A fake Azure for demos, screenshots and tests (HALCYON_MOCK=1). Every name, key and number here is made up.
 const fs = require('fs');
 const path = require('path');
+const { Readable } = require('stream');
 const { contentTypeOf, isTextType, isImageType, blobNameFor, collectFiles, containerNameError, FOLDER_MARKER, isMarker, folderKey } = require('./blob.cjs');
 
 const SUB_A = '00000000-1111-4222-8333-444444444444';
@@ -103,7 +104,7 @@ function createMockCloud({ latency = 120 } = {}) {
   const wait = () => new Promise((r) => setTimeout(r, latency));
   const find = (id) => { const r = resources.find((x) => x.id.toLowerCase() === id.toLowerCase()); if (!r) throw new Error('Resource not found'); return r; };
   const acc = (id) => blobs[find(id).name] || (blobs[find(id).name] = {});
-  const cont = (id, c) => { const a = acc(id); if (!a[c]) throw new Error(`The container ${c} does not exist.`); return a[c]; };
+  const cont = (id, c) => { const a = acc(id); if (!a[c]) { const e = new Error(`The container ${c} does not exist.`); e.statusCode = 404; throw e; } return a[c]; };
   const sizeOf = (b) => b.size ?? b.body.length;
 
   const actions = {
@@ -261,6 +262,18 @@ function createMockCloud({ latency = 120 } = {}) {
       if (b.body.length && isImageType(ct)) return { ...info, kind: 'image', data: `data:${ct};base64,${b.body.toString('base64')}` };
       if (b.body.length && isTextType(ct)) return { ...info, kind: 'text', text: b.body.toString('utf8') };
       return { ...info, kind: 'none' };
+    },
+    async blobListAll(p, id, c, prefix = '', limit = 5000) {
+      await wait();
+      const all = Object.entries(cont(id, c)).filter(([n]) => n.startsWith(prefix) && !isMarker(n)).sort(([a], [b]) => a.localeCompare(b));
+      return { blobs: all.slice(0, limit).map(([name, b]) => ({ name, size: sizeOf(b), modified: b.modified, contentType: contentTypeOf(name), tier: b.tier || 'Hot' })), more: all.length > limit };
+    },
+    async blobOpen(p, id, c, name, { head = false } = {}) {
+      await wait();
+      const b = cont(id, c)[name];
+      if (!b || isMarker(name)) { const e = new Error('The specified blob does not exist.'); e.statusCode = 404; throw e; }
+      const body = b.body.length ? b.body : Buffer.from('(demo placeholder)\n');
+      return { size: body.length, contentType: contentTypeOf(name), etag: '"0x8DD0DEMO"', modified: b.modified, md5: null, stream: head ? null : Readable.from([body]) };
     },
     forget() {},
     async proxyChanged() {},

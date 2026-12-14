@@ -8,10 +8,19 @@
 //   confirm  ask before every write a native dialog shows the call and waits for Allow / Deny
 //
 // Every call runs with that profile's own Azure CLI sign-in, so Azure RBAC still applies on top of this.
+//
+// The same server also answers a plain read-only file API for programs (e.g. a Java batch tested on this Mac):
+//   GET /api/profiles                                    shared profiles
+//   GET /api/containers/{account}                        containers of a storage account
+//   GET /api/list/{account}/{container}?prefix=&recursive=true&max=   files (JSON)
+//   GET /api/file/{account}/{container}/{blob path}      the file's bytes, any type (HEAD = headers only)
+// Same token, same per-profile policy (read is enough); ?profile= or the X-Halcyon-Profile header picks the profile.
 const http = require('http');
+const { pipeline } = require('stream/promises');
 const crypto = require('crypto');
 const path = require('path');
 const os = require('os');
+const { contentTypeOf } = require('./blob.cjs');
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const LEVEL = { off: 0, read: 1, write: 2 };
@@ -95,13 +104,15 @@ class McpServer {
     const origin = req.headers.origin;
     if (origin && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return send(403, { error: 'forbidden origin' });
     const url = new URL(req.url, 'http://localhost');
-    if (url.pathname !== '/mcp') return send(404, { error: 'not found — the endpoint is /mcp' });
+    const isApi = url.pathname.startsWith('/api/');
+    if (url.pathname !== '/mcp' && !isApi) return send(404, { error: 'not found — the endpoints are /mcp and /api/…' });
     const token = this.settings.token;
     if (token && this.settings.requireToken !== false) {
       const got = Buffer.from(String(req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
       const want = Buffer.from(token);
       if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) return send(401, { error: 'missing or wrong token (Authorization: Bearer …)' }, { 'WWW-Authenticate': 'Bearer' });
     }
+    if (isApi) return this.api(req, res, url, send);
     if (req.method === 'GET') return send(405, null, { Allow: 'POST' });
     if (req.method === 'DELETE') return send(200, null);
     if (req.method !== 'POST') return send(405, null, { Allow: 'POST' });
@@ -185,6 +196,88 @@ class McpServer {
     return t;
   }
 
+  // ---------------- read-only file API ----------------
+  async api(req, res, url, send) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, { error: 'The file API is read-only: use GET (or HEAD).' }, { Allow: 'GET, HEAD' });
+    const started = Date.now();
+    let parts;
+    try { parts = url.pathname.split('/').slice(2).map(decodeURIComponent); } catch { return send(400, { error: 'Bad URL encoding.' }); }
+    const [route, account, container, ...rest] = parts;
+    const entry = { time: new Date().toISOString(), tool: `api/${route || ''}`, profile: '', target: '', ok: true };
+    const log = (e) => {
+      entry.ms = Date.now() - started;
+      if (e) { entry.ok = false; entry.error = e.message; entry.denied = !!e.denied; }
+      this.deps.activity(entry);
+    };
+    const q = url.searchParams;
+    try {
+      const { cloud } = this.deps;
+      if (route === 'profiles') {
+        const out = [];
+        for (const p of this.shared()) {
+          const who = await cloud.whoami(p).catch(() => ({}));
+          out.push({ name: p.name, signed_in: !!who.signedIn, account: who.user || null, access: this.policy(p.id).access });
+        }
+        log();
+        return send(200, out);
+      }
+      if (!['containers', 'list', 'file'].includes(route)) throw new UserError('Unknown route. Use /api/profiles, /api/containers/{account}, /api/list/{account}/{container} or /api/file/{account}/{container}/{path}.', 404);
+      const p = this.profile(q.get('profile') || req.headers['x-halcyon-profile']);
+      entry.profile = p.name;
+      await this.guard(p, 'read');
+      if (!account) throw new UserError('Put the storage account name in the URL.');
+      const acc = await this.accountId(p, account);
+      entry.target = [account, container, rest.join('/')].filter(Boolean).join('/');
+
+      if (route === 'containers') {
+        const r = await cloud.blobContainers(p, acc);
+        log();
+        return send(200, { account, containers: r.containers.map((c) => ({ name: c.name, modified: iso(c.modified) })) });
+      }
+      if (!container) throw new UserError('Put the container name in the URL.');
+
+      if (route === 'list') {
+        const prefix = String(q.get('prefix') || rest.join('/') || '').replace(/^\/+/, '');
+        const recursive = /^(1|true|yes)$/i.test(q.get('recursive') || '');
+        const max = Math.min(Math.max(parseInt(q.get('max'), 10) || 5000, 1), 100000);
+        const file = (b) => ({ name: b.name, size: b.size, modified: iso(b.modified), content_type: b.contentType || contentTypeOf(b.name) });
+        let body;
+        if (recursive) {
+          const r = await cloud.blobListAll(p, acc, container, prefix, max);
+          body = { account, container, prefix, recursive, files: r.blobs.map(file), truncated: !!r.more };
+        } else {
+          const pre = normPrefix(prefix);
+          const r = await cloud.blobList(p, acc, container, pre);
+          body = { account, container, prefix: pre, recursive, folders: r.folders.map((f) => f.prefix), files: r.blobs.slice(0, max).map(file), truncated: !!r.more || r.blobs.length > max };
+        }
+        entry.target += ` (${body.files.length})`;
+        log();
+        return send(200, body);
+      }
+
+      // route === 'file'
+      const name = rest.join('/');
+      if (!name || name.endsWith('/')) throw new UserError('Give the full file path after the container, e.g. /api/file/stdev/input/2026/12/report.xlsx');
+      const f = await cloud.blobOpen(p, acc, container, name, { head: req.method === 'HEAD' });
+      const base = name.split('/').pop();
+      const headers = {
+        'Content-Type': f.contentType, 'Content-Length': f.size,
+        'Content-Disposition': `${q.has('download') ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(base)}`,
+        'Last-Modified': f.modified ? new Date(f.modified).toUTCString() : undefined, ETag: f.etag || undefined, 'Content-MD5': f.md5 || undefined,
+      };
+      res.writeHead(200, Object.fromEntries(Object.entries(headers).filter(([, v]) => v != null)));
+      if (!f.stream) { res.end(); log(); return; }
+      await pipeline(f.stream, res);
+      log();
+    } catch (e) {
+      log(e);
+      if (res.headersSent) { res.destroy(); return; }
+      const az = e.statusCode || e.status;
+      const status = e instanceof UserError ? (e.denied ? 403 : e.status || 400) : az >= 400 && az < 500 && az !== 401 ? az : 502;
+      return send(status, { error: e.message, code: e.code || undefined });
+    }
+  }
+
   // ---------------- dispatch ----------------
   profile(name) {
     const all = this.shared();
@@ -224,7 +317,7 @@ class McpServer {
     if (!ref) throw new UserError('storage_account is required.');
     if (/^\/subscriptions\//i.test(ref)) return ref;
     const hits = (await this.allResources(p)).filter((r) => /^Microsoft\.Storage\/storageAccounts$/i.test(r.type) && r.name.toLowerCase() === String(ref).toLowerCase());
-    if (!hits.length) throw new UserError(`No storage account called "${ref}" in profile "${p.name}". Use list_resources with type Microsoft.Storage/storageAccounts.`);
+    if (!hits.length) throw new UserError(`No storage account called "${ref}" in profile "${p.name}". Use list_resources with type Microsoft.Storage/storageAccounts.`, 404);
     return hits[0].id;
   }
 
@@ -394,7 +487,7 @@ class McpServer {
   }
 }
 
-class UserError extends Error {}
+class UserError extends Error { constructor(msg, status) { super(msg); if (status) this.status = status; } }
 function denied(msg) { const e = new UserError(msg); e.denied = true; return e; }
 function rpcError(id, code, message) { return { jsonrpc: '2.0', id, error: { code, message } }; }
 const iso = (t) => (t ? new Date(t).toISOString() : undefined);

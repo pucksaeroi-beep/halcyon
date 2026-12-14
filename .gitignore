@@ -13,3 +13,5 @@ dumps/
 # Azure CLI profiles and tokens never belong in the repo
 .azure*/
 *.publishsettings
+# Java example build output
+examples/**/target/

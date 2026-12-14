@@ -1,7 +1,7 @@
 {
   "name": "halcyon",
   "productName": "Halcyon",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "A calm, fast Azure explorer for macOS — Blob Storage, Key Vault, AI Foundry, PostgreSQL, Redis, Service Bus, Log Analytics and costs, signed in through the Azure CLI",
   "main": "electron/main.cjs",
   "type": "module",

@@ -13,9 +13,15 @@ const TYPES = {
   '.yaml': 'application/yaml', '.yml': 'application/yaml', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.heic': 'image/heic', '.pdf': 'application/pdf',
   '.zip': 'application/zip', '.gz': 'application/gzip', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav', '.woff2': 'font/woff2', '.wasm': 'application/wasm',
+  '.wav': 'audio/wav', '.woff2': 'font/woff2', '.wasm': 'application/wasm', '.tsv': 'text/tab-separated-values',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.xls': 'application/vnd.ms-excel',
+  '.xlsm': 'application/vnd.ms-excel.sheet.macroEnabled.12', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.doc': 'application/msword', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.parquet': 'application/vnd.apache.parquet', '.avro': 'application/avro', '.tar': 'application/x-tar', '.7z': 'application/x-7z-compressed',
 };
 const contentTypeOf = (name) => TYPES[path.extname(name).toLowerCase()] || 'application/octet-stream';
+/** The stored content type, unless it is missing or the generic octet-stream: then guess from the extension. */
+const betterType = (ct, name) => (ct && ct !== 'application/octet-stream' ? ct : contentTypeOf(name));
 const isTextType = (ct = '') => /^text\/|json|xml|yaml|javascript|csv|markdown/.test(ct);
 const isImageType = (ct = '') => /^image\/(png|jpe?g|gif|webp|svg\+xml)$/.test(ct);
 
@@ -138,6 +144,35 @@ class BlobExplorer {
     return { folders, blobs, more };
   }
 
+  /** Every blob under a prefix, all levels deep (the file API's recursive list). */
+  async listFlat(profile, accountId, container, prefix = '', limit = 5000) {
+    const { svc } = await this.client(profile, accountId);
+    const cc = svc.getContainerClient(container);
+    const blobs = [];
+    let more = false;
+    for await (const item of cc.listBlobsFlat({ prefix })) {
+      if (isMarker(item.name)) continue;
+      if (blobs.length >= limit) { more = true; break; }
+      blobs.push({
+        name: item.name, size: item.properties.contentLength, modified: item.properties.lastModified?.getTime() || null,
+        contentType: item.properties.contentType || null, tier: item.properties.accessTier || null,
+      });
+    }
+    return { blobs, more };
+  }
+
+  /** One blob as a stream (or only its properties with head: true), for the file API. */
+  async open(profile, accountId, container, name, { head = false } = {}) {
+    const { svc } = await this.client(profile, accountId);
+    const bc = svc.getContainerClient(container).getBlobClient(name);
+    const r = head ? await bc.getProperties() : await bc.download();
+    return {
+      size: r.contentLength, contentType: betterType(r.contentType, name), etag: r.etag || null,
+      modified: r.lastModified?.getTime() || null, md5: r.contentMD5 ? Buffer.from(r.contentMD5).toString('base64') : null,
+      stream: head ? null : r.readableStreamBody,
+    };
+  }
+
   /** Every blob name under a prefix (for deleting / downloading a folder). */
   async namesUnder(cc, prefix) {
     const out = [];
@@ -257,4 +292,4 @@ class BlobExplorer {
   forget(accountId) { for (const k of [...this.clients.keys()]) if (k.endsWith('|' + accountId)) this.clients.delete(k); }
 }
 
-module.exports = { BlobExplorer, FOLDER_MARKER, isMarker, folderKey, contentTypeOf, isTextType, isImageType, blobNameFor, collectFiles, containerNameError };
+module.exports = { BlobExplorer, FOLDER_MARKER, isMarker, folderKey, contentTypeOf, betterType, isTextType, isImageType, blobNameFor, collectFiles, containerNameError };

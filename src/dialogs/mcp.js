@@ -108,6 +108,9 @@ export async function openMcp(pre = {}) {
     cls: 'mcp-modal',
     onClose: () => offAct(),
     body: h('div', { class: 'form' }, head, h('div', { class: 'mcp-main' }, profList, editor), activity,
-      h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { class: 'link', onclick: () => openGuide('mcp') }, icon('info'), 'What can the AI do? See the guide'))),
+      h('div', { class: 'row' },
+        h('span', { class: 'muted sm ell grow' }, 'Programs on this Mac can also read Blob files over HTTP at ', h('code', {}, m.url.replace(/\/mcp$/, '/api/…'))),
+        h('button', { class: 'link nowrap', onclick: () => openGuide('api') }, icon('code'), 'File API guide'),
+        h('button', { class: 'link nowrap', onclick: () => openGuide('mcp') }, icon('info'), 'AI guide'))),
   });
 }

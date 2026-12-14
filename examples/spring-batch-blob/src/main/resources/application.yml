@@ -1,0 +1,16 @@
+# Which files the job reads. Change these to your dev storage account.
+blob:
+  account: stdevexample        # storage account name
+  container: input
+  prefix: ""                   # folder to read, e.g. "2026/12/" ("" = the whole container)
+
+---
+# Local run on a Mac with Halcyon open:  --spring.profiles.active=local
+spring:
+  config:
+    activate:
+      on-profile: local
+halcyon:
+  url: http://127.0.0.1:7433
+  token: ${HALCYON_TOKEN}      # Halcyon → AI Access (⇧⌘M) → Token (press the eye)
+  profile: ""                  # Halcyon profile name; may stay empty when only one profile is shared
