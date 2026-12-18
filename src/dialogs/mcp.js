@@ -1,5 +1,5 @@
 // AI access: Halcyon's MCP server and what each Azure profile lets AI clients do.
-import { h, icon, clear, fmtMs } from '../ui/h.js';
+import { h, icon, clear, fmtMs, fmtBytes, fmtNum, fmtDate } from '../ui/h.js';
 import { modal, toast } from '../ui/overlay.js';
 import { S } from '../main.js';
 import { profileColor } from '../views/sidebar.js';
@@ -18,6 +18,7 @@ export async function openMcp(pre = {}) {
   const profList = h('div', { class: 'mcp-conns' });
   const editor = h('div', { class: 'mcp-policy' });
   const activity = h('div', { class: 'mcp-activity' });
+  const cacheBox = h('div', { class: 'mcp-cache' });
 
   const pol = (id) => ({ access: 'off', secrets: false, confirmWrites: true, ...(m.policies?.[id] || {}) });
   async function set(patch) {
@@ -90,6 +91,31 @@ export async function openMcp(pre = {}) {
     editor.append(h('p', { class: 'muted sm pad0' }, icon('info'), ' Calls run with this profile\'s own Azure CLI sign-in, so Azure permissions (RBAC) still apply on top.'));
   }
 
+  // Blob cache: AI clients and the file API read blob lists and files from a local copy, refreshed on request.
+  async function drawCache() {
+    let st;
+    try { st = await api.cache.status(); } catch (e) { st = { containers: [], error: e.message }; }
+    const c = m.cache || { enabled: true, maxAgeHours: 0 };
+    const files = st.containers.reduce((n, x) => n + x.files, 0);
+    const bytes = st.containers.reduce((n, x) => n + x.downloaded_bytes, 0);
+    const sw = h('button', { class: 'switch' + (c.enabled ? ' on' : ''), role: 'switch', 'aria-checked': String(!!c.enabled), title: c.enabled ? 'Always ask Azure (live)' : 'Use the cache', onclick: async () => { await set({ cache: { enabled: !c.enabled } }); drawCache(); } }, h('i'));
+    const age = h('select', { class: 'input sm', title: 'List a cached container again by itself when it is older than this' },
+      [[0, 'Only when refreshed'], [1, 'After 1 hour'], [6, 'After 6 hours'], [24, 'After 1 day'], [168, 'After 1 week']].map(([v, l]) => h('option', { value: v, selected: (c.maxAgeHours || 0) === v }, l)));
+    age.addEventListener('change', async () => { await set({ cache: { maxAgeHours: +age.value } }); drawCache(); });
+    const newest = st.containers.map((x) => x.refreshed).filter(Boolean).sort().pop();
+    clear(cacheBox).append(
+      h('div', { class: 'mcp-cache-row' }, sw,
+        h('div', { class: 'grow' },
+          h('div', {}, h('b', {}, 'Blob cache'), h('span', { class: 'muted' }, c.enabled ? ' · AI clients and the File API read blob lists and files from this Mac' : ' · off: every call asks Azure (live)')),
+          h('div', { class: 'muted sm' }, c.enabled
+            ? [st.containers.length ? `${st.containers.length} container${st.containers.length === 1 ? '' : 's'} · ${fmtNum(files)} files listed · ${fmtBytes(bytes)} downloaded${newest ? ' · last listed ' + fmtDate(Date.parse(newest)) : ''}` : 'Nothing cached yet — filled on first use.',
+              ' New files show up after ', h('code', {}, 'halcyon_refresh'), ' (or ', h('code', {}, 'POST /api/refresh/…'), ').']
+            : 'Turn on for containers that rarely change: calls stop waiting on Azure.')),
+        h('label', { class: 'inline' }, h('span', { class: 'muted' }, 'Refresh'), age),
+        h('button', { class: 'icon-btn', title: 'Show the cache folder in Finder', onclick: () => api.cache.reveal() }, icon('folder')),
+        h('button', { class: 'btn sm', disabled: !st.containers.length, title: 'Delete the local copy (nothing in Azure changes)', onclick: async () => { await api.cache.clear(); toast('Blob cache cleared', 'ok'); drawCache(); } }, icon('trash'), 'Clear')));
+  }
+
   async function drawActivity(list) {
     clear(activity).append(h('div', { class: 'mcp-sub' }, 'Recent AI activity'));
     const items = (list || await api.mcp.activity()).slice(-60).reverse();
@@ -99,15 +125,16 @@ export async function openMcp(pre = {}) {
       h('span', { class: 'mono ell' }, e.target || ''), h('span', { class: e.ok ? 'ok-text' : 'err-text' }, e.ok ? 'ok' : e.denied ? 'denied' : 'error'), h('span', { class: 'muted' }, fmtMs(e.ms))));
   }
 
-  drawHead(); drawProfiles(); drawPolicy(); drawActivity();
-  const offAct = api.on.mcpActivity(() => drawActivity());
+  drawHead(); drawProfiles(); drawPolicy(); drawActivity(); drawCache();
+  let cacheTimer = null;
+  const offAct = api.on.mcpActivity((e) => { drawActivity(); if (/blob_|halcyon_|api\//.test(e?.tool || '')) { clearTimeout(cacheTimer); cacheTimer = setTimeout(drawCache, 600); } });
   modal({
     title: 'AI access (MCP)',
     subtitle: 'Let Claude Code and other AI clients work with Azure and Blob Storage through Halcyon — only the profiles you share.',
     width: 860,
     cls: 'mcp-modal',
-    onClose: () => offAct(),
-    body: h('div', { class: 'form' }, head, h('div', { class: 'mcp-main' }, profList, editor), activity,
+    onClose: () => { offAct(); clearTimeout(cacheTimer); },
+    body: h('div', { class: 'form' }, head, h('div', { class: 'mcp-main' }, profList, editor), cacheBox, activity,
       h('div', { class: 'row' },
         h('span', { class: 'muted sm ell grow' }, 'Programs on this Mac can also read Blob files over HTTP at ', h('code', {}, m.url.replace(/\/mcp$/, '/api/…'))),
         h('button', { class: 'link nowrap', onclick: () => openGuide('api') }, icon('code'), 'File API guide'),

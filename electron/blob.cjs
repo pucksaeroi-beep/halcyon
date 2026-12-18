@@ -67,48 +67,94 @@ function containerNameError(n) {
   return null;
 }
 
+/** Azure refused who we are (as opposed to "not found" or a network error). */
+const isAuthError = (e) => e && (e.statusCode === 401 || e.statusCode === 403);
+
+/** Azure's terse 403s, explained in terms of what to check. */
+function explainAuth(e, c, profile) {
+  const code = e.code || e.details?.errorCode || '';
+  const first = String(e.message || '').split('\n')[0].trim();
+  const who = `profile "${profile.name}" (${c.mode === 'key' ? 'account key' : 'Microsoft Entra ID'})`;
+  let hint;
+  if (/AuthorizationPermissionMismatch/i.test(code)) hint = `${who} can see ${c.name} but has no data role on it. Ask for "Storage Blob Data Reader" (read) or "Storage Blob Data Contributor" on the account or container, or a role that may list the account keys.`;
+  else if (/AuthorizationFailure/i.test(code)) hint = `${c.name} refused the request from this network: its firewall or private endpoint does not allow this Mac's address (check VPN and the proxy setting of ${who.split(' (')[0]}). If the Halcyon window can open the same files, check that this call uses the same profile as the window.`;
+  else if (/KeyBasedAuthenticationNotPermitted/i.test(code)) hint = `${c.name} does not allow account keys and ${who} has no data role. Ask for "Storage Blob Data Reader".`;
+  else hint = `${who} is not allowed to do this on ${c.name}.`;
+  const err = new Error(`${first || 'Not authorized'}${code ? ` [${code}]` : ''} — ${hint}`);
+  err.statusCode = e.statusCode; err.code = code || undefined;
+  return err;
+}
+
 class BlobExplorer {
   constructor(arm) {
     this.arm = arm;
     this.clients = new Map(); // accountId → { svc, mode, name, key? }
   }
 
+  /** The cached client for an account: the account key when allowed, else an Entra ID token. */
   async client(profile, accountId) {
-    const opts = this.arm.net ? await this.arm.net.sdkOptions(profile) : {};
-    const k = `${profile.configDir}|${accountId}|${opts.proxyOptions?.port || ''}`;
+    const k = await this.cacheKey(profile, accountId);
     if (this.clients.has(k)) return this.clients.get(k);
-    const acc = await this.arm.resource(profile, accountId);
-    const name = acc.name;
-    const endpoint = (acc.properties?.primaryEndpoints?.blob || `https://${name}.blob.core.windows.net/`).replace(/\/$/, '');
-    let c = null;
-    if (acc.properties?.allowSharedKeyAccess !== false) {
-      try {
-        const keys = await this.arm.action(profile, accountId, 'storageKeys');
-        const cred = new StorageSharedKeyCredential(name, keys[0].value);
-        c = { svc: new BlobServiceClient(endpoint, cred, opts), mode: 'key', name, cred };
-      } catch { /* no listKeys permission → token below */ }
-    }
-    if (!c) {
-      const az = this.arm.az;
-      const tokenCred = {
-        getToken: async () => {
-          const token = await az.token(profile, 'https://storage.azure.com/');
-          return { token, expiresOnTimestamp: Date.now() + 30 * 60 * 1000 };
-        },
-      };
-      c = { svc: new BlobServiceClient(endpoint, tokenCred, opts), mode: 'entra', name };
-    }
+    const c = (await this.make(profile, accountId, 'key').catch(() => null)) || (await this.make(profile, accountId, 'entra'));
     this.clients.set(k, c);
     return c;
   }
 
-  async containers(profile, accountId) {
-    const { svc, mode } = await this.client(profile, accountId);
-    const out = [];
-    for await (const c of svc.listContainers({ includeMetadata: false })) {
-      out.push({ name: c.name, modified: c.properties.lastModified?.getTime() || null, publicAccess: c.properties.publicAccess || null, lease: c.properties.leaseState });
+  async cacheKey(profile, accountId) {
+    const opts = this.arm.net ? await this.arm.net.sdkOptions(profile) : {};
+    return `${profile.configDir}|${accountId}|${opts.proxyOptions?.port || ''}`;
+  }
+
+  /** A client in one auth mode ('key' needs listKeys permission and shared keys switched on). */
+  async make(profile, accountId, mode) {
+    const opts = this.arm.net ? await this.arm.net.sdkOptions(profile) : {};
+    const acc = await this.arm.resource(profile, accountId);
+    const name = acc.name;
+    const endpoint = (acc.properties?.primaryEndpoints?.blob || `https://${name}.blob.core.windows.net/`).replace(/\/$/, '');
+    if (mode === 'key') {
+      if (acc.properties?.allowSharedKeyAccess === false) throw new Error('Shared key access is switched off on this account.');
+      const keys = await this.arm.action(profile, accountId, 'storageKeys');
+      const cred = new StorageSharedKeyCredential(name, keys[0].value);
+      return { svc: new BlobServiceClient(endpoint, cred, opts), mode: 'key', name, cred };
     }
-    return { mode, containers: out };
+    const az = this.arm.az;
+    const tokenCred = {
+      getToken: async () => {
+        const token = await az.token(profile, 'https://storage.azure.com/');
+        return { token, expiresOnTimestamp: Date.now() + 30 * 60 * 1000 };
+      },
+    };
+    return { svc: new BlobServiceClient(endpoint, tokenCred, opts), mode: 'entra', name };
+  }
+
+  /**
+   * Run fn(client). When Azure refuses it (401/403), try the other sign-in mode once — key ↔ Entra ID — and keep
+   * whichever works; otherwise throw an error that says why and what to ask for.
+   */
+  async run(profile, accountId, fn) {
+    const c = await this.client(profile, accountId);
+    try { return await fn(c); } catch (e) {
+      if (!isAuthError(e)) throw e;
+      const alt = await this.make(profile, accountId, c.mode === 'key' ? 'entra' : 'key').catch(() => null);
+      if (alt) {
+        try {
+          const r = await fn(alt);
+          this.clients.set(await this.cacheKey(profile, accountId), alt);
+          return r;
+        } catch (e2) { if (!isAuthError(e2)) throw e2; }
+      }
+      throw explainAuth(e, c, profile);
+    }
+  }
+
+  async containers(profile, accountId) {
+    return this.run(profile, accountId, async ({ svc, mode }) => {
+      const out = [];
+      for await (const c of svc.listContainers({ includeMetadata: false })) {
+        out.push({ name: c.name, modified: c.properties.lastModified?.getTime() || null, publicAccess: c.properties.publicAccess || null, lease: c.properties.leaseState });
+      }
+      return { mode, containers: out };
+    });
   }
 
   async createContainer(profile, accountId, name) {
@@ -126,7 +172,10 @@ class BlobExplorer {
   }
 
   async list(profile, accountId, container, prefix = '', limit = 5000) {
-    const { svc } = await this.client(profile, accountId);
+    return this.run(profile, accountId, (c) => this.listWith(c, container, prefix, limit));
+  }
+
+  async listWith({ svc }, container, prefix, limit) {
     const cc = svc.getContainerClient(container);
     const folders = [];
     const blobs = [];
@@ -146,7 +195,10 @@ class BlobExplorer {
 
   /** Every blob under a prefix, all levels deep (the file API's recursive list). */
   async listFlat(profile, accountId, container, prefix = '', limit = 5000) {
-    const { svc } = await this.client(profile, accountId);
+    return this.run(profile, accountId, (c) => this.listFlatWith(c, container, prefix, limit));
+  }
+
+  async listFlatWith({ svc }, container, prefix, limit) {
     const cc = svc.getContainerClient(container);
     const blobs = [];
     let more = false;
@@ -155,7 +207,7 @@ class BlobExplorer {
       if (blobs.length >= limit) { more = true; break; }
       blobs.push({
         name: item.name, size: item.properties.contentLength, modified: item.properties.lastModified?.getTime() || null,
-        contentType: item.properties.contentType || null, tier: item.properties.accessTier || null,
+        contentType: item.properties.contentType || null, tier: item.properties.accessTier || null, etag: item.properties.etag || null,
       });
     }
     return { blobs, more };
@@ -163,9 +215,10 @@ class BlobExplorer {
 
   /** One blob as a stream (or only its properties with head: true), for the file API. */
   async open(profile, accountId, container, name, { head = false } = {}) {
-    const { svc } = await this.client(profile, accountId);
-    const bc = svc.getContainerClient(container).getBlobClient(name);
-    const r = head ? await bc.getProperties() : await bc.download();
+    const r = await this.run(profile, accountId, ({ svc }) => {
+      const bc = svc.getContainerClient(container).getBlobClient(name);
+      return head ? bc.getProperties() : bc.download();
+    });
     return {
       size: r.contentLength, contentType: betterType(r.contentType, name), etag: r.etag || null,
       modified: r.lastModified?.getTime() || null, md5: r.contentMD5 ? Buffer.from(r.contentMD5).toString('base64') : null,
@@ -212,9 +265,15 @@ class BlobExplorer {
   }
 
   async download(profile, accountId, container, names, destDir, prefix = '', onProgress = () => {}) {
-    const { svc } = await this.client(profile, accountId);
-    const cc = svc.getContainerClient(container);
-    const all = (await this.expand(cc, names)).filter((n) => !isMarker(n));
+    // the first file decides the sign-in mode (run() retries the other one on 401/403); the rest reuse it
+    let cc, used;
+    const all = await this.run(profile, accountId, async (c) => {
+      used = c;
+      cc = c.svc.getContainerClient(container);
+      const list = (await this.expand(cc, names)).filter((n) => !isMarker(n));
+      if (list.length) await cc.getBlobClient(list[0]).getProperties();
+      return list;
+    });
     const written = [];
     fs.mkdirSync(destDir, { recursive: true });
     for (let i = 0; i < all.length; i++) {
@@ -222,7 +281,7 @@ class BlobExplorer {
       const dest = path.join(destDir, ...rel.split('/'));
       if (!path.resolve(dest).startsWith(path.resolve(destDir) + path.sep)) continue; // no "../" escapes
       fs.mkdirSync(path.dirname(dest), { recursive: true });
-      await cc.getBlobClient(all[i]).downloadToFile(dest);
+      try { await cc.getBlobClient(all[i]).downloadToFile(dest); } catch (e) { throw isAuthError(e) ? explainAuth(e, used, profile) : e; }
       written.push(dest);
       onProgress({ file: all[i], done: i + 1, count: all.length });
     }
@@ -270,7 +329,7 @@ class BlobExplorer {
   }
 
   async preview(profile, accountId, container, name) {
-    const { svc } = await this.client(profile, accountId);
+    const { svc } = await this.run(profile, accountId, async (c) => { await c.svc.getContainerClient(container).getBlobClient(name).getProperties(); return c; });
     const bc = svc.getContainerClient(container).getBlobClient(name);
     const p = await bc.getProperties();
     const ct = p.contentType && p.contentType !== 'application/octet-stream' ? p.contentType : contentTypeOf(name);
@@ -292,4 +351,4 @@ class BlobExplorer {
   forget(accountId) { for (const k of [...this.clients.keys()]) if (k.endsWith('|' + accountId)) this.clients.delete(k); }
 }
 
-module.exports = { BlobExplorer, FOLDER_MARKER, isMarker, folderKey, contentTypeOf, betterType, isTextType, isImageType, blobNameFor, collectFiles, containerNameError };
+module.exports = { BlobExplorer, explainAuth, isAuthError, FOLDER_MARKER, isMarker, folderKey, contentTypeOf, betterType, isTextType, isImageType, blobNameFor, collectFiles, containerNameError };

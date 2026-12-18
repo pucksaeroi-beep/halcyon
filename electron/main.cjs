@@ -6,6 +6,7 @@ const { pathToFileURL } = require('url');
 const { Store } = require('./store.cjs');
 const { discoverProfiles } = require('./az.cjs');
 const { McpServer } = require('./mcp.cjs');
+const { BlobCache } = require('./blobcache.cjs');
 const { PROXY_ENV } = require('./network.cjs');
 
 // Proxies are set per profile in the app; inherited shell variables would otherwise leak into the Azure SDK.
@@ -24,6 +25,7 @@ let store;
 let cloud;
 let win = null;
 let mcp = null;
+let blobCache = null; // local copy of Blob Storage for AI clients and the file API
 const activity = []; // recent MCP calls, newest last
 
 const profileOf = (pid) => store.profile(pid);
@@ -71,8 +73,8 @@ function registerIpc() {
   handle('arm:action', (pid, id, action, args) => cloud.action(profileOf(pid), id, action, args));
 
   handle('blob:containers', (pid, acc) => cloud.blobContainers(profileOf(pid), acc));
-  handle('blob:createContainer', (pid, acc, name) => cloud.blobCreateContainer(profileOf(pid), acc, name));
-  handle('blob:deleteContainer', (pid, acc, name) => cloud.blobDeleteContainer(profileOf(pid), acc, name));
+  handle('blob:createContainer', async (pid, acc, name) => { const r = await cloud.blobCreateContainer(profileOf(pid), acc, name); blobChanged(pid, acc); return r; });
+  handle('blob:deleteContainer', async (pid, acc, name) => { const r = await cloud.blobDeleteContainer(profileOf(pid), acc, name); blobChanged(pid, acc); blobChanged(pid, acc, name); return r; });
   handle('blob:list', (pid, acc, c, prefix) => cloud.blobList(profileOf(pid), acc, c, prefix));
   handle('blob:upload', async (pid, acc, c, prefix, paths) => {
     if (!paths?.length) {
@@ -80,7 +82,9 @@ function registerIpc() {
       if (r.canceled || !r.filePaths.length) return null;
       paths = r.filePaths;
     }
-    return cloud.blobUpload(profileOf(pid), acc, c, prefix, paths, (p) => notify('blob:progress', { op: 'upload', ...p }));
+    const r = await cloud.blobUpload(profileOf(pid), acc, c, prefix, paths, (p) => notify('blob:progress', { op: 'upload', ...p }));
+    blobChanged(pid, acc, c);
+    return r;
   });
   handle('blob:download', async (pid, acc, c, names, prefix, into) => {
     const r = await dialog.showOpenDialog(win, { title: into ? `Download “${into}” to…` : 'Download to…', buttonLabel: 'Download Here', defaultPath: app.getPath('downloads'), properties: ['openDirectory', 'createDirectory'] });
@@ -89,8 +93,8 @@ function registerIpc() {
     const files = await cloud.blobDownload(profileOf(pid), acc, c, names, dest, prefix, (p) => notify('blob:progress', { op: 'download', ...p }));
     return { dir: r.filePaths[0], files };
   });
-  handle('blob:mkdir', (pid, acc, c, key) => cloud.blobMkdir(profileOf(pid), acc, c, key));
-  handle('blob:delete', (pid, acc, c, names) => cloud.blobDelete(profileOf(pid), acc, c, names));
+  handle('blob:mkdir', async (pid, acc, c, key) => { const r = await cloud.blobMkdir(profileOf(pid), acc, c, key); blobChanged(pid, acc, c); return r; });
+  handle('blob:delete', async (pid, acc, c, names) => { const r = await cloud.blobDelete(profileOf(pid), acc, c, names); blobChanged(pid, acc, c); return r; });
   handle('blob:sas', (pid, acc, c, name, hours) => cloud.blobSas(profileOf(pid), acc, c, name, hours));
   handle('blob:preview', (pid, acc, c, name) => cloud.blobPreview(profileOf(pid), acc, c, name));
 
@@ -102,6 +106,11 @@ function registerIpc() {
     if ('enabled' in patch) { m.enabled = !!patch.enabled; restart = true; }
     if ('port' in patch) { const port = Math.max(1024, Math.min(65535, +patch.port || 7433)); if (port !== m.port) { m.port = port; restart = true; } }
     if ('requireToken' in patch) m.requireToken = !!patch.requireToken;
+    if (patch.cache) {
+      const c = m.cache;
+      if ('enabled' in patch.cache) c.enabled = !!patch.cache.enabled;
+      if ('maxAgeHours' in patch.cache) c.maxAgeHours = Math.max(0, Math.min(24 * 30, +patch.cache.maxAgeHours || 0));
+    }
     if (patch.regenerateToken) m.token = require('crypto').randomBytes(24).toString('base64url');
     if (patch.policy) {
       const { id, value } = patch.policy;
@@ -117,6 +126,14 @@ function registerIpc() {
     if (restart) await startMcp();
     return mcpState();
   });
+
+  handle('cache:status', async () => {
+    const list = await blobCache.status();
+    const names = Object.fromEntries(store.data.profiles.map((p) => [p.id, p.name]));
+    return { ...store.data.mcp.cache, dir: blobCache.dir, containers: list.map((c) => ({ ...c, profile: names[c.profile] || c.profile })) };
+  });
+  handle('cache:clear', async () => { await blobCache.clear(); return true; });
+  handle('cache:reveal', () => { fs.mkdirSync(blobCache.dir, { recursive: true }); shell.openPath(blobCache.dir); });
 
   handle('shell:open', (url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
   handle('shell:reveal', (p) => shell.showItemInFolder(p));
@@ -136,6 +153,11 @@ function registerIpc() {
 }
 
 // ---------------- MCP (AI access) ----------------
+/** A write from the window: the cached copy of that container (or the container list) must be listed again. */
+function blobChanged(pid, accountId, container) {
+  try { blobCache?.invalidate(profileOf(pid), String(accountId).split('/').pop().toLowerCase(), container).catch(() => {}); } catch { /* ignore */ }
+}
+
 function mcpState() {
   const m = store.data.mcp;
   return { ...m, running: !!mcp?.running, url: `http://127.0.0.1:${m.port}/mcp` };
@@ -145,6 +167,7 @@ async function startMcp() {
   mcp = new McpServer({
     config: () => ({ mcp: store.data.mcp, profiles: store.data.profiles }),
     cloud,
+    blobCache,
     downloads: () => app.getPath('downloads'),
     activity: (e) => { activity.push(e); if (activity.length > 200) activity.shift(); notify('mcp:activity', e); },
     confirm: async ({ profile, title, detail, danger }) => {
@@ -242,6 +265,7 @@ app.whenReady().then(() => {
   if (MOCK) mock = require('./mock.cjs');
   store = new Store(app.getPath('userData'), { seedProfiles: () => (MOCK ? mock.MOCK_PROFILES : discoverProfiles()) });
   cloud = MOCK ? mock.createMockCloud() : require('./cloud.cjs').createCloud({ systemLookup: (u) => session.defaultSession.resolveProxy(u) });
+  blobCache = new BlobCache({ dir: path.join(app.getPath('userData'), 'blob-cache'), cloud, maxAge: () => (store.data.mcp.cache?.maxAgeHours || 0) * 3600 * 1000 });
   if (store.data.settings.theme && store.data.settings.theme !== 'system') nativeTheme.themeSource = store.data.settings.theme;
   protocol.handle('halcyon', (req) => {
     const u = new URL(req.url);

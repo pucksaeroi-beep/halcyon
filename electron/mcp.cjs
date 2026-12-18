@@ -14,13 +14,21 @@
 //   GET /api/containers/{account}                        containers of a storage account
 //   GET /api/list/{account}/{container}?prefix=&recursive=true&max=   files (JSON)
 //   GET /api/file/{account}/{container}/{blob path}      the file's bytes, any type (HEAD = headers only)
+//   POST /api/refresh/{account}[/{container}]?prefix=&download=1   list again into Halcyon's blob cache
+//   GET /api/cache                                       what is cached, and refreshes still running
 // Same token, same per-profile policy (read is enough); ?profile= or the X-Halcyon-Profile header picks the profile.
+//
+// Blob cache (on by default, AI Access → "Blob cache"): blob lists and file bytes are served from a local copy
+// (blobcache.cjs) that is filled on first use and updated only by halcyon_refresh / POST /api/refresh, so
+// containers that rarely change don't wait on Azure. fresh=true on a tool (?fresh=1 or Cache-Control: no-cache
+// on the API) skips the cache for one call.
 const http = require('http');
 const { pipeline } = require('stream/promises');
 const crypto = require('crypto');
 const path = require('path');
 const os = require('os');
-const { contentTypeOf } = require('./blob.cjs');
+const fs = require('fs');
+const { contentTypeOf, isTextType, isImageType } = require('./blob.cjs');
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const LEVEL = { off: 0, read: 1, write: 2 };
@@ -79,7 +87,42 @@ function denyReason(policy, kind, profileName) {
 
 class McpServer {
   /** deps: { config() → {mcp, profiles}, cloud, confirm(info) → Promise<bool>, activity(entry), downloads() → dir } */
-  constructor(deps) { this.deps = deps; this.server = null; this.cache = new Map(); }
+  constructor(deps) {
+    this.deps = deps; this.server = null;
+    this.cache = new Map();   // profile → all resources (2 min)
+    this.who = new Map();     // profile → az account show (2 min)
+    this.jobs = [];           // long calls that went on in the background
+  }
+
+  /** The blob cache, unless the user switched it off or this call asked for fresh data. */
+  blobs(fresh) { return this.deps.blobCache && this.settings.cache?.enabled !== false && !fresh ? this.deps.blobCache : null; }
+
+  async whoami(p) {
+    const hit = this.who.get(p.id);
+    if (hit && hit.at > Date.now() - 2 * 60 * 1000) return hit.v;
+    const v = await this.deps.cloud.whoami(p).catch(() => ({}));
+    if (v.signedIn) this.who.set(p.id, { at: Date.now(), v });
+    return v;
+  }
+
+  /**
+   * Wait for a long call up to waitMs (25 s): AI clients give up on slow tool calls and then need a reconnect.
+   * Past that, the work goes on in Halcyon and the reply says how to pick up the result.
+   */
+  async soon(label, work) {
+    const job = { label, started: new Date().toISOString(), done: false };
+    const t0 = Date.now();
+    const p = work.then((r) => { job.done = true; job.ms = Date.now() - t0; job.result = r; return r; },
+      (e) => { job.done = true; job.ms = Date.now() - t0; job.error = e.message; throw e; });
+    let timer;
+    const late = new Promise((r) => { timer = setTimeout(() => r(LATE), this.deps.waitMs ?? 25000); });
+    const r = await Promise.race([p, late]).finally(() => clearTimeout(timer));
+    if (r !== LATE) return r;
+    p.catch(() => {});
+    this.jobs.push(job);
+    if (this.jobs.length > 20) this.jobs.shift();
+    return { still_running: true, job: label, note: 'This takes a while (large container or many files), so Halcyon goes on in the background. Call halcyon_cache_status in a minute: it shows when the job is done and its result. Then repeat the call.' };
+  }
 
   get settings() { return this.deps.config().mcp || {}; }
   policy(id) { return { access: 'off', secrets: false, confirmWrites: true, ...(this.settings.policies?.[id] || {}) }; }
@@ -166,6 +209,8 @@ class McpServer {
     const profile = { type: 'string', description: `Halcyon profile (one Azure CLI sign-in). Shared: ${shared.length ? shared.map((p) => p.name).join(', ') : '(none — the user has not shared any)'}. May be left out when only one is shared.` };
     const account = { type: 'string', description: 'Storage account name (e.g. "stmyapp") or its full resource ID.' };
     const container = { type: 'string', description: 'Container name.' };
+    const cacheOn = !!this.blobs(false);
+    const fresh = { type: 'boolean', description: cacheOn ? 'true = ask Azure directly instead of Halcyon\'s blob cache (slower; does not update the cache). Leave out normally.' : 'Ignored: the blob cache is off, every call asks Azure.' };
     const ro = { readOnlyHint: true, openWorldHint: true };
     const rw = { destructiveHint: true, openWorldHint: true };
     const obj = (props, req = []) => ({ type: 'object', properties: { profile, ...props }, required: req });
@@ -177,10 +222,12 @@ class McpServer {
       { name: 'azure_api', title: 'Call the Azure REST API', description: 'Any Azure Resource Manager call, plus Key Vault (https://<vault>.vault.azure.net/...) and Log Analytics / App Insights query APIs, signed with the profile\'s Azure CLI token. path is an ARM path like /subscriptions/{id}/resourceGroups/{rg}/providers/... or a full https URL. api-version is added for ARM paths when missing. GET is read; POST list* key/credential actions need secrets; PUT/PATCH/DELETE and other POSTs need write access and may ask the user first.', inputSchema: obj({ method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] }, path: { type: 'string' }, body: { type: 'object', description: 'JSON body for POST / PUT / PATCH.' } }, ['method', 'path']), annotations: { openWorldHint: true } },
       { name: 'service_action', title: 'Run a Halcyon service action', description: 'Shortcuts Halcyon already knows for common services, so you do not have to find the right REST call. Actions: ' + Object.entries(ACTION_HELP).map(([k, v]) => `${k} (${ACTION_KIND[k]}) — ${v}`).join('; ') + '.', inputSchema: obj({ resource_id: { type: 'string' }, action: { type: 'string', enum: Object.keys(ACTION_KIND) }, args: { type: 'object' } }, ['resource_id', 'action']), annotations: { openWorldHint: true } },
       { name: 'run_kql', title: 'Query logs with KQL', description: 'Run a Kusto (KQL) query against a Log Analytics workspace or an Application Insights component. Returns columns and rows (capped at max_rows).', inputSchema: obj({ resource_id: { type: 'string', description: 'Workspace or Application Insights resource id.' }, query: { type: 'string' }, timespan: { type: 'string', description: 'ISO 8601 duration, default P1D (last day). E.g. PT1H, P7D.' }, max_rows: { type: 'integer', minimum: 1, maximum: 5000 } }, ['resource_id', 'query']), annotations: ro },
-      { name: 'blob_list_containers', title: 'List blob containers', description: 'Containers in a storage account.', inputSchema: obj({ storage_account: account }, ['storage_account']), annotations: ro },
-      { name: 'blob_list', title: 'List blobs', description: 'Folders and blobs one level under a prefix (like ls). Use the returned folder prefix to go deeper. Folder marker files (.keep) are hidden.', inputSchema: obj({ storage_account: account, container, prefix: { type: 'string', description: 'Folder path ending in "/", or empty for the container root.' }, max: { type: 'integer', minimum: 1, maximum: 5000, description: 'Default 500.' } }, ['storage_account', 'container']), annotations: ro },
-      { name: 'blob_read', title: 'Read a blob', description: 'Properties of one blob, plus its content when it is text (up to 512 KB) or an image (up to 4 MB). Use blob_download for anything else.', inputSchema: obj({ storage_account: account, container, name: { type: 'string', description: 'Full blob name, e.g. reports/2026/nov.csv' } }, ['storage_account', 'container', 'name']), annotations: ro },
-      { name: 'blob_download', title: 'Download blobs to this Mac', description: 'Download one blob, a whole folder (path ending in "/") or the whole container (path "") into a local folder, keeping the folder structure. Returns the local file paths.', inputSchema: obj({ storage_account: account, container, path: { type: 'string', description: 'Blob name, folder prefix ending in "/", or "" for everything.' }, local_dir: { type: 'string', description: `Absolute folder on this Mac. Default: ${path.join('~/Downloads', 'Halcyon')}` } }, ['storage_account', 'container', 'path']), annotations: { readOnlyHint: true } },
+      { name: 'blob_list_containers', title: 'List blob containers', description: 'Containers in a storage account.', inputSchema: obj({ storage_account: account, fresh }, ['storage_account']), annotations: ro },
+      { name: 'blob_list', title: 'List blobs', description: 'Folders and blobs one level under a prefix (like ls). Use the returned folder prefix to go deeper. Folder marker files (.keep) are hidden.', inputSchema: obj({ storage_account: account, container, prefix: { type: 'string', description: 'Folder path ending in "/", or empty for the container root.' }, max: { type: 'integer', minimum: 1, maximum: 5000, description: 'Default 500.' }, fresh }, ['storage_account', 'container']), annotations: ro },
+      { name: 'blob_read', title: 'Read a blob', description: 'Properties of one blob, plus its content when it is text (up to 512 KB) or an image (up to 4 MB). Use blob_download for anything else.', inputSchema: obj({ storage_account: account, container, name: { type: 'string', description: 'Full blob name, e.g. reports/2026/nov.csv' }, fresh }, ['storage_account', 'container', 'name']), annotations: ro },
+      { name: 'blob_download', title: 'Download blobs to this Mac', description: 'Download one blob, a whole folder (path ending in "/") or the whole container (path "") into a local folder, keeping the folder structure. Returns the local file paths.', inputSchema: obj({ storage_account: account, container, path: { type: 'string', description: 'Blob name, folder prefix ending in "/", or "" for everything.' }, local_dir: { type: 'string', description: `Absolute folder on this Mac. Default: ${path.join('~/Downloads', 'Halcyon')}` }, fresh }, ['storage_account', 'container', 'path']), annotations: { readOnlyHint: true } },
+      { name: 'halcyon_refresh', title: 'Refresh Halcyon\'s blob cache', description: `Blob lists and files come from Halcyon's local copy (${cacheOn ? 'cache is ON' : 'cache is OFF right now — the user switched it off, so reads already go to Azure'}), which is filled on first use and only updated by this tool. Call it when the user says files are new or changed, or when a file is "not in Halcyon's copy". Lists the container (or one folder of it) again from Azure: new and changed files show up, changed files are downloaded again on the next read. Leave out container to refresh the container list and every container already cached. download=true also fetches every file now, so later reads are instant. Reads only from Azure, never changes it.`, inputSchema: obj({ storage_account: account, container: { type: 'string', description: 'Container to list again. Leave out for all cached containers of the account.' }, prefix: { type: 'string', description: 'Only this folder (ending in "/"). Default: the whole container.' }, download: { type: 'boolean', description: 'Also download every file not on this Mac yet. Default false.' } }, ['storage_account']), annotations: { readOnlyHint: true, openWorldHint: true } },
+      { name: 'halcyon_cache_status', title: 'Blob cache status', description: 'Is the blob cache on, which containers are cached (files, how many downloaded, when last listed), and refreshes / downloads still running in the background with their results.', inputSchema: { type: 'object', properties: {} }, annotations: ro },
     ];
     if (anyWrite) {
       t.push(
@@ -198,7 +245,8 @@ class McpServer {
 
   // ---------------- read-only file API ----------------
   async api(req, res, url, send) {
-    if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, { error: 'The file API is read-only: use GET (or HEAD).' }, { Allow: 'GET, HEAD' });
+    const isRefresh = /^\/api\/refresh(\/|$)/.test(url.pathname);
+    if (isRefresh ? !['GET', 'POST'].includes(req.method) : req.method !== 'GET' && req.method !== 'HEAD') return send(405, { error: isRefresh ? 'Use POST (or GET) for /api/refresh.' : 'The file API is read-only: use GET (or HEAD).' }, { Allow: isRefresh ? 'GET, POST' : 'GET, HEAD' });
     const started = Date.now();
     let parts;
     try { parts = url.pathname.split('/').slice(2).map(decodeURIComponent); } catch { return send(400, { error: 'Bad URL encoding.' }); }
@@ -215,24 +263,43 @@ class McpServer {
       if (route === 'profiles') {
         const out = [];
         for (const p of this.shared()) {
-          const who = await cloud.whoami(p).catch(() => ({}));
+          const who = await this.whoami(p);
           out.push({ name: p.name, signed_in: !!who.signedIn, account: who.user || null, access: this.policy(p.id).access });
         }
         log();
         return send(200, out);
       }
-      if (!['containers', 'list', 'file'].includes(route)) throw new UserError('Unknown route. Use /api/profiles, /api/containers/{account}, /api/list/{account}/{container} or /api/file/{account}/{container}/{path}.', 404);
+      if (route === 'cache') {
+        log();
+        return send(200, await this.cacheStatus());
+      }
+      if (!['containers', 'list', 'file', 'refresh'].includes(route)) throw new UserError('Unknown route. Use /api/profiles, /api/containers/{account}, /api/list/{account}/{container}, /api/file/{account}/{container}/{path}, POST /api/refresh/{account}[/{container}] or /api/cache.', 404);
       const p = this.profile(q.get('profile') || req.headers['x-halcyon-profile']);
       entry.profile = p.name;
       await this.guard(p, 'read');
       if (!account) throw new UserError('Put the storage account name in the URL.');
-      const acc = await this.accountId(p, account);
+      const A = await this.account(p, account);
+      const acc = A.id;
+      const fresh = /^(1|true|yes|)$/i.test(q.get('fresh') ?? 'no') || /no-cache/i.test(String(req.headers['cache-control'] || ''));
+      const bc = this.blobs(fresh);
       entry.target = [account, container, rest.join('/')].filter(Boolean).join('/');
+      if (bc) entry.cache = true;
 
       if (route === 'containers') {
-        const r = await cloud.blobContainers(p, acc);
+        const r = bc ? await bc.containers(p, A) : await cloud.blobContainers(p, acc);
         log();
-        return send(200, { account, containers: r.containers.map((c) => ({ name: c.name, modified: iso(c.modified) })) });
+        return send(200, { account, containers: r.containers.map((c) => ({ name: c.name, modified: iso(c.modified) })), ...src(bc, r) }, cacheHeaders(bc, r));
+      }
+      if (route === 'refresh') {
+        const store = this.deps.blobCache;
+        if (!store) throw new UserError('This Halcyon has no blob cache.');
+        const download = /^(1|true|yes)$/i.test(q.get('download') || '');
+        const work = container
+          ? store.refresh(p, A, container, { prefix: normPrefix(q.get('prefix') || rest.join('/')), download })
+          : store.refreshAccount(p, A, { download });
+        const r = await this.soon(`refresh ${entry.target}`, work);
+        log();
+        return send(r.still_running ? 202 : 200, r);
       }
       if (!container) throw new UserError('Put the container name in the URL.');
 
@@ -242,28 +309,31 @@ class McpServer {
         const max = Math.min(Math.max(parseInt(q.get('max'), 10) || 5000, 1), 100000);
         const file = (b) => ({ name: b.name, size: b.size, modified: iso(b.modified), content_type: b.contentType || contentTypeOf(b.name) });
         let body;
+        let r;
         if (recursive) {
-          const r = await cloud.blobListAll(p, acc, container, prefix, max);
+          r = bc ? await bc.listFlat(p, A, container, prefix, max) : await cloud.blobListAll(p, acc, container, prefix, max);
           body = { account, container, prefix, recursive, files: r.blobs.map(file), truncated: !!r.more };
         } else {
           const pre = normPrefix(prefix);
-          const r = await cloud.blobList(p, acc, container, pre);
+          r = bc ? await bc.list(p, A, container, pre) : await cloud.blobList(p, acc, container, pre);
           body = { account, container, prefix: pre, recursive, folders: r.folders.map((f) => f.prefix), files: r.blobs.slice(0, max).map(file), truncated: !!r.more || r.blobs.length > max };
         }
+        Object.assign(body, src(bc, r));
         entry.target += ` (${body.files.length})`;
         log();
-        return send(200, body);
+        return send(200, body, cacheHeaders(bc, r));
       }
 
       // route === 'file'
       const name = rest.join('/');
       if (!name || name.endsWith('/')) throw new UserError('Give the full file path after the container, e.g. /api/file/stdev/input/2026/12/report.xlsx');
-      const f = await cloud.blobOpen(p, acc, container, name, { head: req.method === 'HEAD' });
+      const f = bc ? await bc.open(p, A, container, name, { head: req.method === 'HEAD' }) : await cloud.blobOpen(p, acc, container, name, { head: req.method === 'HEAD' });
       const base = name.split('/').pop();
       const headers = {
         'Content-Type': f.contentType, 'Content-Length': f.size,
         'Content-Disposition': `${q.has('download') ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(base)}`,
-        'Last-Modified': f.modified ? new Date(f.modified).toUTCString() : undefined, ETag: f.etag || undefined, 'Content-MD5': f.md5 || undefined,
+        'Last-Modified': f.modified ? new Date(f.modified).toUTCString() : undefined, ETag: f.etag ? `"${String(f.etag).replace(/"/g, '')}"` : undefined, 'Content-MD5': f.md5 || undefined,
+        ...cacheHeaders(bc, f),
       };
       res.writeHead(200, Object.fromEntries(Object.entries(headers).filter(([, v]) => v != null)));
       if (!f.stream) { res.end(); log(); return; }
@@ -276,6 +346,20 @@ class McpServer {
       const status = e instanceof UserError ? (e.denied ? 403 : e.status || 400) : az >= 400 && az < 500 && az !== 401 ? az : 502;
       return send(status, { error: e.message, code: e.code || undefined });
     }
+  }
+
+  async cacheStatus() {
+    const store = this.deps.blobCache;
+    const names = Object.fromEntries(this.deps.config().profiles.map((p) => [p.id, p.name]));
+    const shared = new Set(this.shared().map((p) => p.id));
+    const containers = store ? (await store.status()).filter((c) => shared.has(c.profile)).map((c) => ({ ...c, profile: names[c.profile] || c.profile })) : [];
+    return {
+      enabled: !!this.blobs(false),
+      auto_refresh_hours: this.settings.cache?.maxAgeHours || 0,
+      note: this.blobs(false) ? 'Blob lists and files come from this cache. Run halcyon_refresh to pick up new or changed files.' : 'The cache is off: every call asks Azure.',
+      containers,
+      background_jobs: this.jobs.slice().reverse().map((j) => ({ job: j.label, started: j.started, done: j.done, ms: j.ms, error: j.error, result: j.done && !j.error ? summary(j.result) : undefined })),
+    };
   }
 
   // ---------------- dispatch ----------------
@@ -307,18 +391,39 @@ class McpServer {
     if (hit && hit.at > Date.now() - 2 * 60 * 1000) return hit.list;
     const { cloud } = this.deps;
     const subs = await cloud.subscriptions(p);
+    // work accounts can have dozens of subscriptions: ask several at once instead of one by one
+    const per = await mapLimit(subs, 6, (s) => cloud.resources(p, s.id).catch(() => []));
     const list = [];
-    for (const s of subs) for (const r of await cloud.resources(p, s.id).catch(() => [])) list.push({ ...r, subscription: s.id, subscriptionName: s.name });
+    subs.forEach((s, i) => { for (const r of per[i]) list.push({ ...r, subscription: s.id, subscriptionName: s.name }); });
     this.cache.set(key, { at: Date.now(), list, subs });
     return list;
   }
 
-  async accountId(p, ref) {
+  /**
+   * { id, name } of a storage account given by name or id. Names are remembered on disk, then Azure Resource Graph
+   * finds a name in one call; walking every subscription is the last resort.
+   */
+  async account(p, ref) {
     if (!ref) throw new UserError('storage_account is required.');
-    if (/^\/subscriptions\//i.test(ref)) return ref;
-    const hits = (await this.allResources(p)).filter((r) => /^Microsoft\.Storage\/storageAccounts$/i.test(r.type) && r.name.toLowerCase() === String(ref).toLowerCase());
-    if (!hits.length) throw new UserError(`No storage account called "${ref}" in profile "${p.name}". Use list_resources with type Microsoft.Storage/storageAccounts.`, 404);
-    return hits[0].id;
+    ref = String(ref).trim();
+    if (/^\/subscriptions\//i.test(ref)) return { id: ref, name: ref.replace(/\/$/, '').split('/').pop() };
+    const name = ref.toLowerCase();
+    const bc = this.deps.blobCache;
+    const known = bc?.accountId(p, name);
+    if (known) return { id: known, name };
+    let id = null;
+    try {
+      const q = `resources | where type =~ 'microsoft.storage/storageaccounts' and name =~ '${name.replace(/[^a-z0-9]/g, '')}' | project id`;
+      const r = await this.deps.cloud.rest(p, 'POST', '/providers/Microsoft.ResourceGraph/resources?api-version=2021-03-01', { query: q });
+      id = (Array.isArray(r?.data) && r.data[0]?.id) || null;
+    } catch { /* no Resource Graph access → walk the subscriptions */ }
+    if (!id) {
+      const hit = (await this.allResources(p)).find((r) => /^Microsoft\.Storage\/storageAccounts$/i.test(r.type) && r.name.toLowerCase() === name);
+      id = hit?.id || null;
+    }
+    if (!id) throw new UserError(`No storage account called "${ref}" in profile "${p.name}". Use list_resources with type Microsoft.Storage/storageAccounts.`, 404);
+    bc?.rememberAccount(p, name, id);
+    return { id, name };
   }
 
   async call(name, a) {
@@ -340,11 +445,12 @@ class McpServer {
 
   async dispatch(name, a, entry) {
     const { cloud } = this.deps;
+    if (name === 'halcyon_cache_status') return this.cacheStatus();
     if (name === 'list_profiles') {
       const out = [];
       for (const p of this.shared()) {
         const pol = this.policy(p.id);
-        const who = await cloud.whoami(p).catch(() => ({}));
+        const who = await this.whoami(p);
         out.push({ name: p.name, signed_in: !!who.signedIn, account: who.user || undefined, access: pol.access, secrets: !!pol.secrets, asks_before_writes: pol.access === 'write' ? pol.confirmWrites !== false : undefined });
       }
       return out;
@@ -399,30 +505,60 @@ class McpServer {
       return r;
     }
 
+    if (name === 'halcyon_refresh') {
+      await read();
+      const store = this.deps.blobCache;
+      if (!store) throw new UserError('This Halcyon has no blob cache.');
+      const A = await this.account(p, a.storage_account);
+      entry.target = `${A.name}/${a.container || '*'}${a.prefix ? '/' + a.prefix : ''}`;
+      const work = a.container
+        ? store.refresh(p, A, a.container, { prefix: normPrefix(a.prefix), download: !!a.download })
+        : store.refreshAccount(p, A, { download: !!a.download });
+      const r = await this.soon(`refresh ${entry.target}`, work);
+      return this.blobs(false) ? r : { ...r, note: 'The blob cache is switched off in Halcyon, so other tools still read from Azure directly.' };
+    }
+
     if (name.startsWith('blob_')) {
-      const acc = await this.accountId(p, a.storage_account);
-      const accName = acc.split('/').pop();
+      const A = await this.account(p, a.storage_account);
+      const acc = A.id;
+      const accName = A.name;
       const where = `${accName}/${a.container || ''}`;
+      const bc = this.blobs(!!a.fresh);
+      const changed = () => this.deps.blobCache?.invalidate(p, accName, a.container).catch(() => {});
       entry.target = where;
+      if (bc) entry.cache = true;
       switch (name) {
         case 'blob_list_containers': {
           await read();
-          const r = await cloud.blobContainers(p, acc);
-          return { auth: r.mode === 'key' ? 'account key' : 'Microsoft Entra ID', containers: r.containers.map((c) => ({ name: c.name, modified: iso(c.modified), public_access: c.publicAccess || undefined })) };
+          const r = bc ? await bc.containers(p, A) : await cloud.blobContainers(p, acc);
+          return { auth: r.mode === 'key' ? 'account key' : 'Microsoft Entra ID', containers: r.containers.map((c) => ({ name: c.name, modified: iso(c.modified), public_access: c.publicAccess || undefined })), ...src(bc, r) };
         }
         case 'blob_list': {
           await read();
           const prefix = normPrefix(a.prefix);
-          const r = await cloud.blobList(p, acc, a.container, prefix);
-          const max = Math.min(+a.max || 500, 5000);
           entry.target = `${where}/${prefix}`;
-          return { prefix, folders: r.folders.map((f) => f.prefix), blobs: r.blobs.slice(0, max).map((b) => ({ name: b.name, size: b.size, modified: iso(b.modified), content_type: b.contentType || undefined, tier: b.tier || undefined })), truncated: r.more || r.blobs.length > max || undefined };
+          const r = await this.soon(`list ${where}`, bc ? bc.list(p, A, a.container, prefix) : cloud.blobList(p, acc, a.container, prefix));
+          if (r.still_running) return r;
+          const max = Math.min(+a.max || 500, 5000);
+          return { prefix, folders: r.folders.map((f) => f.prefix), blobs: r.blobs.slice(0, max).map((b) => ({ name: b.name, size: b.size, modified: iso(b.modified), content_type: b.contentType || undefined, tier: b.tier || undefined })), truncated: r.more || r.blobs.length > max || undefined, ...src(bc, r) };
         }
         case 'blob_read': {
           await read();
           entry.target = `${where}/${a.name}`;
-          const r = await cloud.blobPreview(p, acc, a.container, a.name);
-          const info = { name: r.name, size: r.size, content_type: r.contentType, modified: iso(r.modified), etag: r.etag, tier: r.tier || undefined, md5: r.md5 || undefined, metadata: Object.keys(r.metadata || {}).length ? r.metadata : undefined };
+          let r;
+          if (bc) {
+            const s0 = await this.soon(`read ${where}/${a.name}`, bc.stat(p, A, a.container, a.name));
+            if (s0.still_running) return s0;
+            const { meta } = s0;
+            r = { name: a.name, size: meta.size, contentType: meta.contentType, modified: meta.modified, etag: meta.etag, metadata: {}, kind: 'none' };
+            const want = (isTextType(meta.contentType) && meta.size <= 512 * 1024) ? 'text' : (isImageType(meta.contentType) && meta.size <= 4 * 1024 * 1024) ? 'image' : null;
+            if (want) {
+              const f = await bc.file(p, A, a.container, a.name);
+              const buf = fs.readFileSync(f.path);
+              r = want === 'text' ? { ...r, kind: 'text', text: buf.toString('utf8') } : { ...r, kind: 'image', data: `data:${meta.contentType};base64,${buf.toString('base64')}` };
+            }
+          } else r = await cloud.blobPreview(p, acc, a.container, a.name);
+          const info = { name: r.name, size: r.size, content_type: r.contentType, modified: iso(r.modified), etag: r.etag, tier: r.tier || undefined, md5: r.md5 || undefined, metadata: Object.keys(r.metadata || {}).length ? r.metadata : undefined, source: bc ? 'halcyon cache' : 'azure' };
           if (r.kind === 'text') return { __content: [{ type: 'text', text: JSON.stringify(info) }, { type: 'text', text: r.text }] };
           if (r.kind === 'image' && r.size <= 4 * 1024 * 1024) {
             const [, mime, data] = /^data:([^;]+);base64,(.*)$/s.exec(r.data) || [];
@@ -438,9 +574,11 @@ class McpServer {
           const isFolder = pth === '' || pth.endsWith('/');
           const label = isFolder ? (pth ? path.basename(pth.replace(/\/$/, '')) : a.container) : null;
           const dest = isFolder ? path.join(dir, label) : dir;
+          const prefix = isFolder ? pth : pth.slice(0, pth.lastIndexOf('/') + 1);
           entry.target = `${where}/${pth} → ${dest}`;
-          const files = await cloud.blobDownload(p, acc, a.container, [pth], dest, isFolder ? pth : pth.slice(0, pth.lastIndexOf('/') + 1));
-          return { local_dir: dest, files: (files || []).slice(0, 1000), count: files?.length ?? 0 };
+          const r = await this.soon(`download ${where}/${pth} → ${dest}`, (bc ? bc.download(p, A, a.container, [pth], dest, prefix) : cloud.blobDownload(p, acc, a.container, [pth], dest, prefix))
+            .then((files) => ({ local_dir: dest, files: (files || []).slice(0, 1000), count: files?.length ?? 0, source: bc ? 'halcyon cache' : 'azure' })));
+          return r;
         }
         case 'blob_share_link': {
           entry.target = `${where}/${a.name}`;
@@ -452,7 +590,9 @@ class McpServer {
           entry.target = `${where}/${a.name}`;
           const text = String(a.text ?? '');
           await this.guard(p, 'write', { title: `Write blob ${a.name}`, detail: `${where}/${a.name}\n${Buffer.byteLength(text)} bytes\n\n${text.slice(0, 600)}${text.length > 600 ? '…' : ''}` });
-          return cloud.blobPut(p, acc, a.container, a.name, text, a.content_type);
+          const out = await cloud.blobPut(p, acc, a.container, a.name, text, a.content_type);
+          changed();
+          return out;
         }
         case 'blob_upload': {
           const paths = (a.local_paths || []).map(expandHome);
@@ -460,11 +600,14 @@ class McpServer {
           const prefix = normPrefix(a.prefix);
           entry.target = `${where}/${prefix}`;
           await this.guard(p, 'write', { title: `Upload ${paths.length} item${paths.length === 1 ? '' : 's'}`, detail: `Into ${where}/${prefix}\n\n${paths.join('\n')}` });
-          return cloud.blobUpload(p, acc, a.container, prefix, paths);
+          const out = await cloud.blobUpload(p, acc, a.container, prefix, paths);
+          changed();
+          return out;
         }
         case 'blob_mkdir': {
           await this.guard(p, 'write', { title: 'Create folder', detail: `${where}/${a.folder}` });
           const k = await cloud.blobMkdir(p, acc, a.container, a.folder);
+          changed();
           return { folder: k };
         }
         case 'blob_delete': {
@@ -472,14 +615,23 @@ class McpServer {
           if (!names.length) throw new UserError('names is empty.');
           entry.target = `${where} (${names.length})`;
           await this.guard(p, 'write', { title: `Delete ${names.length} item${names.length === 1 ? '' : 's'}`, detail: `${where}\n\n${names.slice(0, 30).join('\n')}${names.length > 30 ? `\n…and ${names.length - 30} more` : ''}`, danger: true });
-          return { deleted: await cloud.blobDelete(p, acc, a.container, names) };
+          const n = await cloud.blobDelete(p, acc, a.container, names);
+          changed();
+          return { deleted: n };
         }
-        case 'blob_create_container':
+        case 'blob_create_container': {
           await this.guard(p, 'write', { title: 'Create container', detail: where });
-          return { created: await cloud.blobCreateContainer(p, acc, a.container) };
-        case 'blob_delete_container':
+          const ok = await cloud.blobCreateContainer(p, acc, a.container);
+          await this.deps.blobCache?.invalidate(p, accName);
+          return { created: ok };
+        }
+        case 'blob_delete_container': {
           await this.guard(p, 'write', { title: 'Delete container and everything in it', detail: where, danger: true });
-          return { deleted: await cloud.blobDeleteContainer(p, acc, a.container) };
+          const ok = await cloud.blobDeleteContainer(p, acc, a.container);
+          await this.deps.blobCache?.invalidate(p, accName);
+          changed();
+          return { deleted: ok };
+        }
         default: break;
       }
     }
@@ -491,12 +643,25 @@ class UserError extends Error { constructor(msg, status) { super(msg); if (statu
 function denied(msg) { const e = new UserError(msg); e.denied = true; return e; }
 function rpcError(id, code, message) { return { jsonrpc: '2.0', id, error: { code, message } }; }
 const iso = (t) => (t ? new Date(t).toISOString() : undefined);
+const LATE = Symbol('late');
+/** Where a listing came from, for the reply. */
+const src = (bc, r) => (bc ? { source: 'halcyon cache', cache_refreshed: iso(r.refreshed) } : { source: 'azure' });
+const cacheHeaders = (bc, r) => (bc ? { 'X-Halcyon-Cache': r.cache || 'hit', 'X-Halcyon-Cache-Refreshed': iso(r.refreshed) } : { 'X-Halcyon-Cache': 'off' });
+/** A background job's result, short enough to read (a download lists up to 1000 paths). */
+const summary = (r) => (r && Array.isArray(r.files) ? { ...r, files: r.files.slice(0, 20), more_files: r.files.length > 20 ? r.files.length - 20 : undefined } : r);
+async function mapLimit(items, n, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k], k); } }));
+  return out;
+}
 const normPrefix = (p) => { p = String(p || '').replace(/^\/+/, ''); return p && !p.endsWith('/') ? p + '/' : p; };
 const expandHome = (p) => (p ? String(p).replace(/^~(?=\/|$)/, os.homedir()) : p);
 
 const INSTRUCTIONS = `Halcyon is the user's Azure explorer for macOS. It shares only the Azure CLI profiles the user opened for AI access; each is read-only or read-write, and may or may not share secrets (keys, connection strings, secret values, SAS links).
 Start with list_profiles, then list_resources to find ids. Prefer get_resource, service_action, run_kql and the blob_* tools; use azure_api for anything else in Azure Resource Manager (it fills in the api-version for you).
 Blob Storage has no real folders: names contain "/" and blob_list shows one level at a time.
+Blob lists and files usually come from Halcyon's local cache (see "source" in replies), filled on first use. If the user says files are new or changed, or a file is "not in Halcyon's copy", call halcyon_refresh first (or pass fresh=true for one live call). If a reply says still_running, call halcyon_cache_status a little later instead of retrying at once.
 Changes may need the user's approval in a dialog. If a call is denied, tell the user what you needed instead of trying a way around it.`;
 
 module.exports = { McpServer, classifyRest, denyReason, ACTION_KIND };

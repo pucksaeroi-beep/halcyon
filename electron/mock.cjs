@@ -101,6 +101,7 @@ function createMockCloud({ latency = 120 } = {}) {
   const blobs = buildBlobs();
   const secrets = new Map([['postgres-password', 'demo-only-not-real'], ['openai-key', 'sk-demo-0000'], ['storage-connection', 'DefaultEndpointsProtocol=https;AccountName=stlumenassets;AccountKey=ZGVtbw==']]);
   const pgState = { 'psql-lumen': 'Ready' };
+  const etagOf = (b) => `"0x${Number(b.modified).toString(16).toUpperCase()}${b.body.length}"`;
   const wait = () => new Promise((r) => setTimeout(r, latency));
   const find = (id) => { const r = resources.find((x) => x.id.toLowerCase() === id.toLowerCase()); if (!r) throw new Error('Resource not found'); return r; };
   const acc = (id) => blobs[find(id).name] || (blobs[find(id).name] = {});
@@ -266,14 +267,14 @@ function createMockCloud({ latency = 120 } = {}) {
     async blobListAll(p, id, c, prefix = '', limit = 5000) {
       await wait();
       const all = Object.entries(cont(id, c)).filter(([n]) => n.startsWith(prefix) && !isMarker(n)).sort(([a], [b]) => a.localeCompare(b));
-      return { blobs: all.slice(0, limit).map(([name, b]) => ({ name, size: sizeOf(b), modified: b.modified, contentType: contentTypeOf(name), tier: b.tier || 'Hot' })), more: all.length > limit };
+      return { blobs: all.slice(0, limit).map(([name, b]) => ({ name, size: sizeOf(b), modified: b.modified, contentType: contentTypeOf(name), tier: b.tier || 'Hot', etag: etagOf(b) })), more: all.length > limit };
     },
     async blobOpen(p, id, c, name, { head = false } = {}) {
       await wait();
       const b = cont(id, c)[name];
       if (!b || isMarker(name)) { const e = new Error('The specified blob does not exist.'); e.statusCode = 404; throw e; }
       const body = b.body.length ? b.body : Buffer.from('(demo placeholder)\n');
-      return { size: body.length, contentType: contentTypeOf(name), etag: '"0x8DD0DEMO"', modified: b.modified, md5: null, stream: head ? null : Readable.from([body]) };
+      return { size: body.length, contentType: contentTypeOf(name), etag: etagOf(b), modified: b.modified, md5: null, stream: head ? null : Readable.from([body]) };
     },
     forget() {},
     async proxyChanged() {},

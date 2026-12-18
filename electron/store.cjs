@@ -12,7 +12,8 @@ const DEFAULTS = {
   subs: {}, // profileId → subscriptionId
   settings: { theme: 'system', groupBy: 'type', sasHours: 24 },
   recent: [], // recently opened resource ids
-  mcp: { enabled: false, port: 7433, requireToken: true, token: null, policies: {} }, // policies: profileId → {access, secrets, confirmWrites}
+  // policies: profileId → {access, secrets, confirmWrites} · cache: serve blob lists/files to AI + file API from a local copy
+  mcp: { enabled: false, port: 7433, requireToken: true, token: null, policies: {}, cache: { enabled: true, maxAgeHours: 0 } },
   bounds: null,
 };
 
@@ -23,6 +24,7 @@ class Store {
     let data = {};
     try { data = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { /* first run */ }
     this.data = { ...structuredClone(DEFAULTS), ...data, settings: { ...DEFAULTS.settings, ...(data.settings || {}) }, mcp: { ...DEFAULTS.mcp, ...(data.mcp || {}) } };
+    this.data.mcp.cache = { ...DEFAULTS.mcp.cache, ...(this.data.mcp.cache || {}) };
     if (!this.data.mcp.token) this.data.mcp.token = crypto.randomBytes(24).toString('base64url');
     if (!this.data.profiles.length) this.data.profiles = seedProfiles();
     if (!this.data.profiles.find((p) => p.id === this.data.profileId)) this.data.profileId = this.data.profiles[0]?.id || null;

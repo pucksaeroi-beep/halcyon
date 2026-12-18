@@ -393,6 +393,9 @@ body.mock .sidebar, html[data-theme] .sidebar { background: color-mix(in srgb, v
 .pol-note.read .ic { color: #a855f7; }
 .pol-note.write { background: color-mix(in srgb, var(--warning) 10%, transparent); }
 .pol-note.write .ic { color: var(--warning); }
+.mcp-cache-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; box-shadow: inset 0 0 0 .5px var(--border-strong); font-size: 12.5px; }
+.mcp-cache-row .grow { min-width: 0; display: flex; flex-direction: column; gap: 3px; line-height: 1.4; }
+.mcp-cache-row code { font: 11px var(--mono); background: var(--bg-input); padding: 0 4px; border-radius: 4px; }
 .mcp-activity { display: flex; flex-direction: column; max-height: 170px; overflow: auto; }
 .act-row { display: grid; grid-template-columns: 64px 130px 90px 1fr 56px 56px; gap: 10px; align-items: center; height: 24px; font-size: 12px; padding: 0 6px; border-radius: 5px; }
 .act-row:nth-child(even) { background: var(--hover); }

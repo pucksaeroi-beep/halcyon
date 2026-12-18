@@ -13,7 +13,7 @@ const CHANNELS = [
   'profile:add', 'profile:update', 'profile:remove', 'profile:whoami', 'profile:login', 'profile:logout',
   'arm:subscriptions', 'arm:resources', 'arm:groups', 'arm:resource', 'arm:cost', 'arm:action',
   'blob:containers', 'blob:createContainer', 'blob:deleteContainer', 'blob:list', 'blob:upload', 'blob:download', 'blob:mkdir', 'blob:delete', 'blob:sas', 'blob:preview',
-  'mcp:state', 'mcp:set', 'mcp:activity',
+  'mcp:state', 'mcp:set', 'mcp:activity', 'cache:status', 'cache:clear', 'cache:reveal',
   'shell:open', 'shell:reveal', 'file:saveText', 'clipboard:write', 'net:myip', 'net:proxyTest',
 ];
 const api = {};

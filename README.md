@@ -117,6 +117,11 @@ Tools:
 - `blob_list_containers`, `blob_list`, `blob_read` (text and images), `blob_download` (a file, a folder or a whole container)
 - With write access: `blob_write`, `blob_upload`, `blob_mkdir`, `blob_delete`, `blob_create_container`, `blob_delete_container`
 - With secrets: `blob_share_link`
+- Blob cache: `halcyon_refresh`, `halcyon_cache_status`
+
+### Blob cache
+
+Containers that rarely change shouldn't make every AI call wait on Azure. With **Blob cache** on (AI Access → Blob cache, on by default), blob lists and file bytes for AI clients and the File API come from a local copy: a container is listed once on first use, and each file is downloaded the first time it's read. New files from elsewhere show up after `halcyon_refresh` (or `POST /api/refresh/{account}/{container}`). Changes made through Halcyon update the copy automatically. Pass `fresh=true` (API: `?fresh=1`) for one live call, or switch the cache off to always read live. A call that runs over 25 s replies `still_running` and finishes in the background instead of timing out the client. The Halcyon window itself always shows live data.
 
 Things to ask: *"What in rg-lab costs the most, and can anything be stopped?"* · *"Find 500 errors in App Insights in the last hour."* · *"Upload ~/reports to the docs container."* · *"Download the brand/ folder."*
 
@@ -181,6 +186,7 @@ npm run install-app  # build and copy Halcyon.app to /Applications
 |---|---|
 | Sign-ins and tokens | Each profile's Azure CLI folder, e.g. `~/.azure` or `~/.azure-personal`. Halcyon doesn't copy them. |
 | Settings (profiles and their proxy, theme, recent items, window size, MCP token and per-profile AI access) | `~/Library/Application Support/Halcyon/halcyon.json` |
+| Blob cache (what AI clients and the File API read; delete any time with **Clear**) | `~/Library/Application Support/Halcyon/blob-cache/` |
 | Your files and secrets | Stay in Azure. Downloads go where you choose. |
 
 Halcyon talks only to Azure (`management.azure.com`, your storage, vault and log endpoints) and to `api.ipify.org` when you click **Allow My IP**, through the proxy you chose. Nothing else is sent anywhere.
@@ -196,6 +202,7 @@ electron/
   blob.cjs      Blob Storage explorer (@azure/storage-blob): list, upload, download, delete, SAS, preview
   cloud.cjs     the surface the window uses; mock.cjs offers the same one with fake data
   mcp.cjs       MCP server (Streamable HTTP), the read-only file API (/api/…) and their permission checks
+  blobcache.cjs local copy of blob lists + files for AI clients and the file API (refresh on request)
   proxy.cjs     proxy URLs, no-proxy rules, HTTP CONNECT / SOCKS5 dialing, local bridge (no dependencies)
   network.cjs   per-profile route: one bridge feeds the Azure CLI, fetch and the Blob SDK
   store.cjs     settings file
@@ -205,7 +212,7 @@ src/
   dialogs/      profiles, network (proxy), ⌘K palette, AI access (MCP)
   ui/           DOM helpers, overlays, tables, JSON tree, charts, icons
   lib/catalog.js  friendly names, categories, highlights and tabs per resource type
-test/           node --test (ARM helpers, cost parsing, uploads, store, MCP permissions + HTTP round trips, file API, proxies through local HTTP/SOCKS5 test proxies, mock round-trip)
+test/           node --test (ARM helpers, cost parsing, uploads, store, MCP permissions + HTTP round trips, file API, blob cache + background jobs + auth fallback, proxies through local HTTP/SOCKS5 test proxies, mock round-trip)
 ```
 
 Screenshots are taken from the built-in demo data (`HALCYON_MOCK=1`); every name, key and number in them is made up.
@@ -235,6 +242,8 @@ Screenshots are taken from the built-in demo data (`HALCYON_MOCK=1`); every name
 **AI access (MCP):** เปิดหน้าต่าง AI Access (⇧⌘M) แล้วเปิดสวิตช์ เลือกสิทธิ์ให้แต่ละ profile ได้ 3 แบบ คือ ปิด, อ่านอย่างเดียว หรืออ่านและแก้ไข ถ้าจะให้ AI เห็น key, connection string, ค่า secret หรือสร้างลิงก์แชร์ได้ ต้องติ๊ก **Share secrets** (ค่าเริ่มต้นปิดไว้) ถ้าเปิด **Ask me before every change** แอปจะถามก่อนทุกครั้งที่ AI จะแก้ไขอะไรใน Azure จากนั้นกด **Copy** แล้ววางคำสั่งใน Terminal เพื่อเชื่อมกับ Claude Code AI จะเรียก Azure REST API ได้ทุกตัว รัน KQL ได้ และใช้ Blob ได้ครบ ทั้งดูรายการ อ่าน ดาวน์โหลด อัปโหลด เขียนไฟล์ สร้างโฟลเดอร์ และลบ
 
 **File API สำหรับโปรแกรม:** โปรแกรมบนเครื่องเดียวกัน เช่น Java batch ที่กำลังทดสอบ อ่านไฟล์ใน Blob ผ่าน Halcyon ด้วย HTTP ธรรมดาได้ (`/api/list`, `/api/file`) ใช้ `az login` ของ profile ไม่ต้องใช้ access key และอ่านได้อย่างเดียว คู่มือและตัวอย่าง Spring Batch อยู่ที่ [docs/file-api.md](docs/file-api.md)
+
+**Blob cache:** AI และ File API อ่านรายชื่อไฟล์และตัวไฟล์จากสำเนาในเครื่อง จึงตอบเร็วและไม่ timeout เวลา Azure ช้า container จะถูก list ครั้งแรกที่ใช้ และไฟล์ถูกโหลดตอนอ่านครั้งแรก ไฟล์ใหม่ที่คนอื่นเพิ่มใน Azure จะเห็นหลังสั่ง `halcyon_refresh` (หรือ `POST /api/refresh/...`) ใส่ `fresh=true` (API ใส่ `?fresh=1`) เพื่อดึงสดครั้งเดียว หรือปิดสวิตช์ Blob cache ใน AI Access เพื่อดึงสดตลอด คำสั่งที่นานเกิน 25 วินาทีจะตอบ `still_running` แล้วทำต่อเบื้องหลัง ส่วนหน้าต่าง Halcyon แสดงข้อมูลสดเสมอ
 
 **ปลอดภัยกับหลายบัญชี:** แต่ละโปรไฟล์ใช้โฟลเดอร์ Azure CLI ของตัวเอง (`AZURE_CONFIG_DIR`) บัญชีที่ทำงานกับบัญชีส่วนตัวจึงไม่ปนกัน การล็อกอินทำผ่านเบราว์เซอร์ด้วย `az login` แอปไม่เห็นรหัสผ่าน ขอแค่โทเค็นอายุสั้นจาก CLI
 

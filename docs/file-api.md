@@ -1,10 +1,10 @@
 # Halcyon File API — อ่านไฟล์ Blob จากโปรแกรม (อ่านอย่างเดียว)
 
-Halcyon 1.3 เปิด HTTP API แบบอ่านอย่างเดียว ให้โปรแกรมบน Mac เครื่องเดียวกัน เช่น Java batch ที่กำลังทดสอบ
+Halcyon 1.3 ขึ้นไปเปิด HTTP API แบบอ่านอย่างเดียว ให้โปรแกรมบน Mac เครื่องเดียวกัน เช่น Java batch ที่กำลังทดสอบ
 list, อ่าน และดาวน์โหลดไฟล์ใน Azure Blob Storage ได้ผ่าน Halcyon
 
 - **ไม่ต้องใช้ access key หรือ connection string:** Halcyon ใช้ sign-in ของ profile (`az login`) แทน
-- **อ่านได้อย่างเดียว:** API รับแค่ `GET` กับ `HEAD` แก้ไข อัปโหลด หรือลบไม่ได้
+- **อ่านได้อย่างเดียว:** API รับแค่ `GET` กับ `HEAD` (และ `POST /api/refresh` ซึ่งแค่อ่านจาก Azure มาใส่ cache) แก้ไข อัปโหลด หรือลบไม่ได้
 - **ได้ทุกชนิดไฟล์ ทุกขนาด:** เช่น xlsx, xls, csv, txt, json, pdf, zip, parquet ส่งเป็น stream ไม่ต้องโหลดทั้งไฟล์ลง memory
 - **ใช้ได้ทุก subscription ของ profile:** แค่ระบุชื่อ storage account แอปจะหาให้เอง
 
@@ -34,6 +34,9 @@ export HALCYON_TOKEN="<token จาก Halcyon>"
 | GET | `/api/list/{account}/{container}?prefix=&recursive=true&max=` | รายการไฟล์ (JSON) |
 | GET | `/api/file/{account}/{container}/{path}` | ตัวไฟล์ (bytes ตรง ๆ) |
 | HEAD | `/api/file/{account}/{container}/{path}` | แค่ header: ขนาด, ชนิด, วันที่แก้ไข |
+| POST | `/api/refresh/{account}/{container}?prefix=&download=1` | list container ใหม่เข้า blob cache (1.4) |
+| POST | `/api/refresh/{account}` | refresh รายชื่อ container และทุก container ที่ cache ไว้ |
+| GET | `/api/cache` | cache อะไรไว้บ้าง และงานที่ยังทำอยู่เบื้องหลัง |
 
 - **หลาย profile:** ถ้าแชร์ไว้มากกว่า 1 profile ให้ระบุว่าใช้ตัวไหน ด้วย `?profile=ชื่อ` หรือ header `X-Halcyon-Profile: ชื่อ`
 - **`recursive=true`:** ได้ไฟล์ทุกชั้นใต้ `prefix` ถ้าไม่ใส่จะได้ทีละโฟลเดอร์ และมี `folders` ให้ด้วย
@@ -72,14 +75,32 @@ curl -H "Authorization: Bearer $HALCYON_TOKEN" -o report.xlsx \
 | Code | ความหมาย |
 |---|---|
 | 200 | สำเร็จ |
+| 202 | refresh ใช้เวลานาน แอปทำต่อเบื้องหลัง ดูผลที่ `GET /api/cache` |
 | 400 | ข้อมูลใน URL ไม่ครบ, ไม่ได้ระบุ profile ทั้งที่แชร์ไว้หลายตัว หรือ profile นั้นไม่ได้แชร์ |
 | 401 | token ผิดหรือไม่ได้ส่งมา |
 | 403 | ไม่มีสิทธิ์ ทั้งจาก Halcyon และจาก RBAC ของ Azure (เช่น storage ปิด firewall) |
-| 404 | ไม่พบ storage account, container หรือไฟล์ |
+| 404 | ไม่พบ storage account, container หรือไฟล์ หรือไฟล์ยังไม่อยู่ใน blob cache (ไฟล์ใหม่: refresh ก่อน หรือใส่ `?fresh=1`) |
 | 405 | ใช้ได้แค่ GET และ HEAD |
 | 502 | Azure ตอบ error กลับมา |
 
 ทุก error มี body เป็น JSON: `{"error": "..."}`
+
+### Blob cache (ตั้งแต่ 1.4)
+
+Halcyon เก็บรายชื่อไฟล์และตัวไฟล์ไว้ในเครื่อง (เปิดอยู่เป็นค่าเริ่มต้น) API จึงตอบเร็วและไม่ timeout เวลา Azure ช้า
+
+- **ครั้งแรก:** แอป list ทั้ง container มาเก็บไว้ ไฟล์จะถูกดาวน์โหลดตอนอ่านครั้งแรก ครั้งต่อไปอ่านจากเครื่อง
+- **ไฟล์ใหม่หรือไฟล์ที่ถูกแก้ใน Azure:** จะเห็นหลัง refresh เท่านั้น
+  ```bash
+  curl -X POST -H "Authorization: Bearer $HALCYON_TOKEN" "http://127.0.0.1:7433/api/refresh/stdev/input"
+  ```
+  ได้ JSON บอกจำนวนไฟล์ที่ `added`, `changed`, `removed` ถ้าใช้เวลาเกิน 25 วินาทีจะได้ `202` และแอปทำต่อเบื้องหลัง
+- **ดึงสดครั้งเดียว:** ใส่ `?fresh=1` หรือ header `Cache-Control: no-cache` คำขอนั้นจะอ่านจาก Azure โดยตรง
+- **ปิด cache ถาวร:** AI Access (`⇧⌘M`) → **Blob cache** → ปิดสวิตช์ ทุกคำขอจะไปที่ Azure เหมือน 1.3
+- **header ที่ได้:** `X-Halcyon-Cache: hit | miss | off` และ `X-Halcyon-Cache-Refreshed: <เวลาที่ list ล่าสุด>`
+  ส่วน JSON ของ list มี `source` และ `cache_refreshed`
+
+ตัวอย่าง batch ที่ต้องเห็นไฟล์ล่าสุดก่อนเริ่มงาน: เรียก `POST /api/refresh/...` หนึ่งครั้งตอนเริ่ม job แล้วค่อย list และอ่านไฟล์
 
 ## 3. Java ธรรมดา (Java 11+ ไม่ต้องเพิ่ม library)
 
